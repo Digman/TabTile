@@ -1,0 +1,43 @@
+// 权限页：macOS 显示辅助功能与屏幕录制的授权状态并可打开系统设置；Windows 说明不需要额外授权。
+import { Button } from "std-widgets.slint";
+import { Group, PageHead, SettingRow, StatusBadge } from "widgets.slint";
+
+export component PermissionsPage inherits VerticalLayout {
+    in property <bool> mac;
+    in property <bool> enabled: true;
+    in property <string> accessibility;
+    in property <string> capture;
+    in property <bool> accessibility-granted;
+    in property <bool> capture-granted;
+    callback open-permission(int);
+    alignment: start;
+    spacing: 8px;
+    PageHead { title: @tr("权限"); subtitle: @tr("系统授权与访问状态"); }
+    if root.mac: Group {
+        SettingRow {
+            first: true;
+            label: @tr("辅助功能");
+            VerticalLayout { alignment: center; StatusBadge { ok: root.accessibility-granted; text: root.accessibility; } }
+            Button { text: @tr("打开系统设置"); enabled: root.enabled; clicked => { root.open-permission(0); } }
+        }
+        SettingRow {
+            label: @tr("屏幕录制（缩略图样式需要）");
+            note: @tr("授权后请重新打开 TabTile。");
+            VerticalLayout { alignment: center; StatusBadge { ok: root.capture-granted; text: root.capture; } }
+            Button { text: @tr("打开系统设置"); enabled: root.enabled; clicked => { root.open-permission(1); } }
+        }
+    }
+    if !root.mac: Group {
+        SettingRow {
+            first: true;
+            label: @tr("普通用户权限");
+            note: @tr("布局与切换不需要额外授权。");
+            VerticalLayout { alignment: center; StatusBadge { ok: true; text: @tr("正在使用"); } }
+        }
+        SettingRow {
+            label: @tr("管理员窗口");
+            note: @tr("以普通权限运行时，部分管理员窗口的操作可能受到限制。");
+            VerticalLayout { alignment: center; StatusBadge { ok: false; text: @tr("受权限限制"); } }
+        }
+    }
+}

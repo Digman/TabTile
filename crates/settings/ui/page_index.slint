@@ -1,0 +1,123 @@
+// 页面右侧的快速导航（布局快捷键、通用、自定义尺寸三页共用）：竖排各分组或各行的名称，点一项把它滚到视口顶部，
+// 滚动时高亮视口顶部所在的项。整列比可用高度长时在自身范围内滚动，并让当前项保持可见。
+import { Palette } from "std-widgets.slint";
+import { Theme } from "widgets.slint";
+
+// 索引的一项：圆角小块加名称，当前项用卡片底色与强调色文字。名称放不下时末尾截成“…”，
+// 只有被截断时鼠标停留才显示全名提示；读屏软件始终读全名。
+export component IndexItem inherits Rectangle {
+    in property <string> text;
+    in property <bool> active;
+    callback clicked;
+    height: 26px;
+    border-radius: 6px;
+    background: root.active ? Theme.card : touch.has-hover ? Palette.foreground.with-alpha(0.08) : Palette.foreground.with-alpha(0.04);
+    drop-shadow-blur: root.active && !Theme.dark ? 2px : 0px;
+    drop-shadow-color: #0000000F;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.active;
+    accessible-action-default => { root.clicked(); }
+    label := Text {
+        x: 10px;
+        width: parent.width - 16px;
+        text: root.text;
+        font-size: 12px;
+        font-weight: root.active ? 600 : 400;
+        color: root.active ? Theme.accent : Palette.foreground.with-alpha(0.65);
+        vertical-alignment: center;
+        overflow: elide;
+        accessible-role: none;
+    }
+    touch := TouchArea { clicked => { root.clicked(); } }
+    // 插值进去的名称按纯文字显示，不会被当成 Markdown 格式。
+    if label.preferred-width > label.width: Tooltip { text: @markdown("\{root.text}"); }
+}
+
+export component PageIndex inherits Rectangle {
+    in property <[string]> titles;
+    // 各项目标相对 `base` 的纵坐标，与 titles 同序；加上 base 即为在页面中的纵坐标。
+    in property <[length]> offsets;
+    in property <length> base: 0px;
+    // 视口顶部在页面中的纵坐标。
+    in property <length> view-top;
+    // 页面在滚动内容中的纵坐标（换算滚动位置用）。
+    in property <length> page-y;
+    // 外层滚动区的内容位置（向下滚动为负）与最大滚动距离。
+    in-out property <length> scroll-y;
+    in property <length> scroll-limit;
+    // 整列最多占的高度；超出部分在列内滚动。
+    in property <length> limit-height;
+    // 当前项：视口顶部所在的项，或刚点击跳到的项。
+    out property <int> current: 0;
+
+    // 点击跳到的项：末尾的短分组可能因滚动到底而停不到标题处，此时按点击结果选中它，直到用户再滚动。
+    property <int> jumped: -1;
+    property <length> jump-to;
+    // 上次见到的项数：项数变了（增删）时，按下标记下的点击项可能已指向别的项。
+    property <int> known-count;
+    // 每项 26px 高、项间 2px。
+    property <length> step: 28px;
+    property <length> full-height: max(0px, root.titles.length * root.step - 2px);
+    height: min(root.full-height, max(root.step, root.limit-height));
+
+    // 滚到第 k 项，不超过最大滚动距离。
+    function jump(k: int) {
+        root.jumped = k;
+        root.current = k;
+        root.jump-to = -min(root.base + root.offsets[k] + root.page-y, root.scroll-limit);
+        root.scroll-y = root.jump-to;
+    }
+
+    // 当前项不在列内可见范围时滚动整列让它露出来；整列放得下时回到顶端。
+    function reveal() {
+        if (root.full-height <= list.height) {
+            list.content-y = 0px;
+        } else if (root.current * root.step + list.content-y < 0px) {
+            list.content-y = -root.current * root.step;
+        } else if (root.current * root.step + 26px + list.content-y > list.height) {
+            list.content-y = list.height - root.current * root.step - 26px;
+        }
+    }
+
+    init => { root.known-count = root.titles.length; }
+    changed scroll-y => {
+        if (root.scroll-y != root.jump-to) { root.jumped = -1; }
+    }
+    // 增删项后作废点击项，回到按视口顶部判断；内容同样多（如刷新）时保留。
+    changed titles => {
+        if (root.titles.length != root.known-count) {
+            root.jumped = -1;
+            root.known-count = root.titles.length;
+        }
+    }
+    // 内容变短（如删掉几项）后，超出新底部的滚动位置收回到底部。
+    changed scroll-limit => {
+        if (-root.scroll-y > max(0px, root.scroll-limit)) {
+            root.scroll-y = -max(0px, root.scroll-limit);
+        }
+    }
+    changed current => { root.reveal(); }
+    changed height => { root.reveal(); }
+
+    list := Flickable {
+        content-height: root.full-height;
+        for t[k] in root.titles: IndexItem {
+            property <bool> reached: k == 0 || root.base + root.offsets[k] <= root.view-top + 1px;
+            property <bool> next-reached: k + 1 < root.titles.length && root.base + root.offsets[k + 1] <= root.view-top + 1px;
+            y: k * root.step;
+            width: list.width;
+            text: t;
+            // 点击跳到的项已不存在（如被删掉）时不再按它选中，回到按视口顶部判断。
+            active: root.jumped >= 0 && root.jumped < root.titles.length ? k == root.jumped : self.reached && !self.next-reached;
+            init => {
+                if (self.active) { root.current = k; }
+            }
+            changed active => {
+                if (self.active) { root.current = k; }
+            }
+            clicked => { root.jump(k); }
+        }
+    }
+}

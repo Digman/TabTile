@@ -1,0 +1,252 @@
+// 切换器样式卡的小样机：按 180×100 的比例画出三种样式的弹窗。背景是预制图（纯色桌面上两扇示意窗口），
+// 面板、选中环、文字由这里画，颜色取真实弹窗的配色；图标是用户系统自带应用的图标，由程序在运行时读取后传入。
+// 含图片的容器都不做圆角裁切：FemtoVG 渲染器下滚动后切换深浅色会花屏，背景图的圆角画在 SVG 里。
+
+// 一个图标位：有图标时画图标，图标还没读到或读不到时画同尺寸的圆角占位块。
+component IconSlot inherits Rectangle {
+    in property <image> icon;
+    in property <color> placeholder;
+    border-radius: self.width * 0.22;
+    background: root.icon.width > 0 ? transparent : root.placeholder;
+    Image {
+        source: root.icon;
+        width: parent.width;
+        height: parent.height;
+        image-fit: contain;
+    }
+}
+
+// 缩略图样式里的一扇示意窗口：浅色底加四条文字条，`shift` 让三扇窗口的文字条长短错开。
+component WindowSketch inherits Rectangle {
+    in property <length> u;
+    in property <int> shift;
+    in property <color> bar;
+    property <[float]> widths: [26, 34, 20, 30, 26, 34];
+    border-radius: 2 * root.u;
+    border-width: 0.5 * root.u;
+    for j in 4: Rectangle {
+        x: 4 * root.u;
+        y: (5 + j * 6) * root.u;
+        width: min(root.widths[j + root.shift] * root.u, parent.width - 8 * root.u);
+        height: 2 * root.u;
+        border-radius: 1 * root.u;
+        background: root.bar;
+    }
+}
+
+export component StylePreview inherits Rectangle {
+    // 0 应用图标、1 缩略图、2 标题列表。
+    in property <int> kind;
+    in property <bool> dark;
+    // 三个示例应用（左、中、右，中间一项为选中项）的图标、应用名与窗口标题。
+    in property <[image]> icons;
+    in property <[string]> names;
+    in property <[string]> titles;
+    // 180×100 画面里的一个单位。
+    property <length> u: self.width / 180;
+    property <color> panel: root.dark ? #30343AEE : #F4F5F7E8;
+    property <color> outline: root.dark ? #FFFFFF33 : #00000024;
+    property <color> ring: root.dark ? #85B8FF : #1763BF;
+    property <color> ring-fill: root.dark ? #85B8FF1F : #1763BF14;
+    property <color> fg: root.dark ? #F4F6F8 : #20252C;
+    property <color> fg2: root.dark ? #C2C9D1 : #48515D;
+    property <color> sketch: root.dark ? #3B424B : #FAFAFB;
+    property <color> sketch-edge: root.dark ? #4A5058 : #D5DAE0;
+    property <color> bar: root.dark ? #5A636E : #C3CCD5;
+    height: self.width * 100 / 180;
+
+    Image {
+        source: root.dark ? @image-url("images/style/Backdrop-dark.svg") : @image-url("images/style/Backdrop-light.svg");
+        width: parent.width;
+        height: parent.height;
+    }
+
+    // 应用图标：顶部标题；三个图标，中间一个带选中环，下方是它的应用名。
+    if root.kind == 0: Rectangle {
+        Rectangle {
+            x: 23 * root.u;
+            y: 13.5 * root.u;
+            width: 134 * root.u;
+            height: 73 * root.u;
+            border-radius: 13 * root.u;
+            background: root.panel;
+            border-width: 0.6 * root.u;
+            border-color: root.outline;
+        }
+        Text {
+            x: 29 * root.u;
+            y: 16.5 * root.u;
+            width: 122 * root.u;
+            height: 13 * root.u;
+            text: root.titles[1];
+            font-size: 8.2 * root.u;
+            font-weight: 500;
+            color: root.fg;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        Rectangle {
+            x: 72 * root.u;
+            y: 30 * root.u;
+            width: 36 * root.u;
+            height: 36 * root.u;
+            border-radius: 8 * root.u;
+            background: root.ring-fill;
+            border-width: 1.5 * root.u;
+            border-color: root.ring;
+        }
+        for i in 3: IconSlot {
+            x: (36 + i * 39) * root.u;
+            y: 33 * root.u;
+            width: 30 * root.u;
+            height: 30 * root.u;
+            icon: root.icons[i];
+            placeholder: root.bar;
+        }
+        Text {
+            x: 45 * root.u;
+            y: 66.5 * root.u;
+            width: 90 * root.u;
+            height: 11 * root.u;
+            text: root.names[1];
+            font-size: 6.6 * root.u;
+            color: root.fg;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+
+    // 缩略图：顶部标题；三张卡片各是一扇示意窗口；选中卡片带环，预览下方是“图标 + 应用名”。
+    if root.kind == 1: Rectangle {
+        Rectangle {
+            x: 6.5 * root.u;
+            y: 12.5 * root.u;
+            width: 167 * root.u;
+            height: 75 * root.u;
+            border-radius: 10 * root.u;
+            background: root.panel;
+            border-width: 0.6 * root.u;
+            border-color: root.outline;
+        }
+        Text {
+            x: 12 * root.u;
+            y: 14.5 * root.u;
+            width: 156 * root.u;
+            height: 13 * root.u;
+            text: root.titles[1];
+            font-size: 8 * root.u;
+            font-weight: 500;
+            color: root.fg;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        Rectangle {
+            x: 62 * root.u;
+            y: 29 * root.u;
+            width: 56 * root.u;
+            height: 51 * root.u;
+            border-radius: 5 * root.u;
+            background: root.ring-fill;
+            border-width: 1.5 * root.u;
+            border-color: root.ring;
+        }
+        for i in 3: WindowSketch {
+            x: (i == 0 ? 14 : i == 1 ? 65 : 124) * root.u;
+            y: 32 * root.u;
+            width: (i == 1 ? 50 : 42) * root.u;
+            height: 30 * root.u;
+            u: root.u;
+            shift: i;
+            bar: root.bar;
+            background: root.sketch;
+            border-color: root.sketch-edge;
+        }
+        HorizontalLayout {
+            x: 64 * root.u;
+            y: 64.5 * root.u;
+            width: 52 * root.u;
+            height: 13 * root.u;
+            alignment: center;
+            spacing: 3 * root.u;
+            VerticalLayout {
+                alignment: center;
+                IconSlot {
+                    width: 11 * root.u;
+                    height: 11 * root.u;
+                    icon: root.icons[1];
+                    placeholder: root.bar;
+                }
+            }
+            Text {
+                text: root.names[1];
+                font-size: 6.4 * root.u;
+                color: root.fg;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+    }
+
+    // 标题列表：三行，每行小图标、窗口标题、应用名；中间一行带环。
+    if root.kind == 2: Rectangle {
+        Rectangle {
+            x: 33 * root.u;
+            y: 8 * root.u;
+            width: 114 * root.u;
+            height: 84 * root.u;
+            border-radius: 10 * root.u;
+            background: root.panel;
+            border-width: 0.6 * root.u;
+            border-color: root.outline;
+        }
+        Rectangle {
+            x: 38 * root.u;
+            y: 38 * root.u;
+            width: 104 * root.u;
+            height: 23.5 * root.u;
+            border-radius: 4.8 * root.u;
+            background: root.ring-fill;
+            border-width: 1.4 * root.u;
+            border-color: root.ring;
+        }
+        for i in 3: Rectangle {
+            x: 38 * root.u;
+            y: (13 + i * 25) * root.u;
+            width: 104 * root.u;
+            height: 23.5 * root.u;
+            IconSlot {
+                x: 6 * root.u;
+                y: 4.25 * root.u;
+                width: 15 * root.u;
+                height: 15 * root.u;
+                icon: root.icons[i];
+                placeholder: root.bar;
+            }
+            Text {
+                x: 27 * root.u;
+                y: 2.5 * root.u;
+                width: 72 * root.u;
+                height: 11 * root.u;
+                text: root.titles[i];
+                font-size: 7.4 * root.u;
+                color: root.fg;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            Text {
+                x: 27 * root.u;
+                y: 12.5 * root.u;
+                width: 72 * root.u;
+                height: 8.5 * root.u;
+                text: root.names[i];
+                font-size: 5.8 * root.u;
+                color: root.fg2;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+    }
+}

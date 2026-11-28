@@ -1,0 +1,207 @@
+// 弹出菜单：替代 std-widgets 的 ComboBox，外观贴近系统弹出按钮（macOS 卡片底细边框加上下箭头，Windows 圆角 4px、
+// 底边更深加 ⌄）。点击、空格或回车展开选项列表，当前项前有对勾；聚焦且收起时上下方向键直接改选。
+// 属性与回调与 ComboBox 同名（model、current-index、current-value、enabled、selected），调用方替换时不用改；
+// `name` 是辅助功能读出的名称，取所在行的标签。
+import { Palette } from "std-widgets.slint";
+import { Theme } from "widgets.slint";
+
+export component PopupButton inherits Rectangle {
+    in property <[string]> model;
+    in-out property <int> current-index: 0;
+    in property <bool> enabled: true;
+    in property <string> name;
+    out property <string> current-value: root.model[root.current-index];
+    callback selected(string);
+
+    // 改选相邻一项；越界或不可用时不动作。
+    function step(delta: int) {
+        if (root.enabled && root.current-index + delta >= 0 && root.current-index + delta < root.model.length) {
+            root.current-index += delta;
+            root.selected(root.current-value);
+        }
+    }
+
+    // 菜单展开时键盘移动的候选项；回车或点击才提交，Esc 收起时丢弃。
+    property <int> candidate: root.current-index;
+
+    // 提交一个选项：与当前不同才改选并回报。
+    function commit(index: int) {
+        if (index != root.current-index) {
+            root.current-index = index;
+            root.selected(root.current-value);
+        }
+    }
+
+    function open() {
+        if (root.enabled) {
+            root.candidate = root.current-index;
+            popup.show();
+        }
+    }
+
+    // 聚焦本控件（键盘 Tab、辅助功能设焦点）时转给内部的按键处理。
+    forward-focus: focus;
+    min-width: 120px;
+    height: Theme.mac ? 26px : 32px;
+    border-radius: Theme.mac ? 6px : 4px;
+    border-width: 1px;
+    border-color: focus.has-focus ? Theme.accent : Palette.border;
+    background: Theme.card;
+    opacity: root.enabled ? 1 : 0.5;
+    accessible-role: combobox;
+    accessible-label: root.name;
+    accessible-value: root.current-value;
+    accessible-enabled: root.enabled;
+    accessible-action-increment => { root.step(1); }
+    accessible-action-decrement => { root.step(-1); }
+    accessible-action-default => { root.open(); }
+    if !Theme.mac: Rectangle {
+        x: 4px;
+        y: parent.height - 1px;
+        width: parent.width - 8px;
+        height: 1px;
+        background: Palette.foreground.with-alpha(0.35);
+    }
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 8px;
+        spacing: 6px;
+        Text {
+            text: root.current-value;
+            font-size: 13px;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            overflow: elide;
+            accessible-role: none;
+        }
+        VerticalLayout {
+            alignment: center;
+            if Theme.mac: Path {
+                width: 7px;
+                height: 12px;
+                viewbox-width: 7;
+                viewbox-height: 12;
+                stroke: Palette.foreground.with-alpha(0.6);
+                stroke-width: 1.3px;
+                commands: "M 0.5 4.5 L 3.5 1.5 L 6.5 4.5 M 0.5 7.5 L 3.5 10.5 L 6.5 7.5";
+            }
+            if !Theme.mac: Path {
+                width: 10px;
+                height: 6px;
+                viewbox-width: 10;
+                viewbox-height: 6;
+                stroke: Palette.foreground.with-alpha(0.7);
+                stroke-width: 1.2px;
+                commands: "M 0.5 0.5 L 5 5 L 9.5 0.5";
+            }
+        }
+    }
+    focus := FocusScope {
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if (event.text == Key.UpArrow) {
+                root.step(-1);
+                return accept;
+            }
+            if (event.text == Key.DownArrow) {
+                root.step(1);
+                return accept;
+            }
+            if (event.text == " " || event.text == Key.Return) {
+                root.open();
+                return accept;
+            }
+            reject
+        }
+    }
+    TouchArea {
+        enabled: root.enabled;
+        clicked => {
+            focus.focus();
+            root.open();
+        }
+    }
+    popup := PopupWindow {
+        x: 0px;
+        y: root.height + 4px;
+        width: max(root.width, 160px);
+        // 菜单展开时键盘输入进弹出层：上下键只移动候选项，回车或空格提交并收起，Esc 收起且不改选。
+        FocusScope {
+            init => { self.focus(); }
+            key-pressed(event) => {
+                if (event.text == Key.UpArrow) {
+                    root.candidate = max(0, root.candidate - 1);
+                    return accept;
+                }
+                if (event.text == Key.DownArrow) {
+                    root.candidate = min(root.model.length - 1, root.candidate + 1);
+                    return accept;
+                }
+                if (event.text == Key.Return || event.text == " ") {
+                    root.commit(root.candidate);
+                    popup.close();
+                    return accept;
+                }
+                if (event.text == Key.Escape) {
+                    popup.close();
+                    return accept;
+                }
+                reject
+            }
+        }
+        Rectangle {
+            border-radius: 8px;
+            border-width: 1px;
+            border-color: Palette.border;
+            background: Theme.card;
+            drop-shadow-blur: 16px;
+            drop-shadow-offset-y: 4px;
+            drop-shadow-color: #00000033;
+            VerticalLayout {
+                padding: 4px;
+                for item[i] in root.model: row := Rectangle {
+                    property <bool> lit: option.has-hover || i == root.candidate;
+                    height: 26px;
+                    border-radius: 5px;
+                    accessible-role: list-item;
+                    accessible-label: item;
+                    accessible-item-selectable: true;
+                    accessible-item-selected: i == root.current-index;
+                    accessible-action-default => {
+                        root.commit(i);
+                        popup.close();
+                    }
+                    background: self.lit ? Theme.accent : transparent;
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 10px;
+                        spacing: 6px;
+                        // 当前项前的对勾用路径画出。
+                        Rectangle {
+                            width: 12px;
+                            if i == root.current-index: Path {
+                                y: (parent.height - self.height) / 2;
+                                width: 10px;
+                                height: 8px;
+                                viewbox-width: 10;
+                                viewbox-height: 8;
+                                stroke: row.lit ? #FFFFFF : Palette.foreground;
+                                stroke-width: 1.5px;
+                                commands: "M 1 4 L 4 7 L 9 1";
+                            }
+                        }
+                        Text {
+                            text: item;
+                            font-size: 13px;
+                            color: row.lit ? #FFFFFF : Palette.foreground;
+                            vertical-alignment: center;
+                        }
+                    }
+                    option := TouchArea {
+                        clicked => { root.commit(i); }
+                    }
+                }
+            }
+        }
+    }
+}

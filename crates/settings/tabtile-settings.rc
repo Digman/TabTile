@@ -1,0 +1,4 @@
+#pragma code_page(65001)
+
+// 设置程序与常驻程序使用同一产品图标及版本资源。
+#include "../app/tabtile.rc"

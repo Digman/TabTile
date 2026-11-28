@@ -1,0 +1,168 @@
+// 布局快捷键页：顶部过滤框，按类别分组列出 38 个布局动作（移到下一块/上一块显示器在显示器页），每个一个录制框；每个类别一张圆角卡片
+// （类别首行画上圆角、末行画下圆角，行间只画分隔线，所以行与行之间不留间距）。
+// 不搜索时，滚动后顶部固定显示当前类别名，右侧竖排类别索引（公用的 PageIndex），点一项跳到该类别；内容区较窄时不显示索引。
+import { LineEdit, Palette } from "std-widgets.slint";
+import { PageHead, SectionTitle, SettingRow, Theme } from "widgets.slint";
+import { ShortcutRow, ShortcutField } from "shortcut_field.slint";
+import { PageIndex } from "page_index.slint";
+
+export component BindingsPage inherits Rectangle {
+    in property <[ShortcutRow]> rows;
+    in property <[string]> categories;
+    in property <[int]> category-counts;
+    in property <bool> enabled;
+    in-out property <string> query;
+    // 外层滚动区的内容位置（向下滚动为负）与最大滚动距离。
+    in-out property <length> scroll-y;
+    in property <length> scroll-limit;
+    callback query-edited(string);
+    // 参数为当前显示列表中的下标。
+    callback record(int);
+    callback clear(int);
+    // 外层滚动区的可见高度（限制索引整列的高度）。
+    in property <length> view-height;
+    // 各类别标题行在本页中的纵坐标，按类别序号存放（共 9 类；显示器类在显示器页）。
+    property <[length]> offsets: [0px, 0px, 0px, 0px, 0px, 0px, 0px, 0px, 0px];
+    // 视口顶部在本页中的纵坐标。
+    property <length> view-top: -root.scroll-y - root.y;
+    // 窗口够宽（由外层按窗口宽度判断，避免与本页宽度形成绑定环）。
+    in property <bool> wide: true;
+    property <bool> show-index: root.query == "" && root.categories.length > 1 && root.wide;
+
+    lay := VerticalLayout {
+        alignment: start;
+        spacing: 0px;
+        padding-right: root.show-index ? 138px : 0px;
+        PageHead { title: @tr("布局快捷键"); subtitle: @tr("38 个动作 · 9 类"); }
+        // 搜索框：左侧放大镜，右侧显示当前匹配数。
+        HorizontalLayout {
+            spacing: 8px;
+            VerticalLayout {
+                alignment: center;
+                Path {
+                    width: 14px;
+                    height: 14px;
+                    viewbox-width: 14;
+                    viewbox-height: 14;
+                    stroke: Palette.foreground.with-alpha(0.55);
+                    stroke-width: 1.5px;
+                    commands: "M 9.5 9.5 L 13 13 M 6 11 A 5 5 0 1 1 6 1 A 5 5 0 1 1 6 11 Z";
+                }
+            }
+            LineEdit {
+                enabled: root.enabled;
+                horizontal-stretch: 1;
+                placeholder-text: @tr("查找布局动作");
+                text <=> root.query;
+                edited(t) => { root.query-edited(t); }
+            }
+            if root.query != "": Text {
+                text: @tr("匹配 {}", root.rows.length);
+                font-size: 12px;
+                color: Palette.foreground.with-alpha(0.55);
+                vertical-alignment: center;
+            }
+        }
+        for r[i] in root.rows: VerticalLayout {
+            // 类别标题行在创建和移动时写下自己的纵坐标（只用 changed 时首次布局的部分行收不到回调）。
+            init => {
+                if (r.header) { root.offsets[r.category-index] = self.y; }
+            }
+            changed y => {
+                if (r.header) { root.offsets[r.category-index] = self.y; }
+            }
+            if r.header: HorizontalLayout {
+                SectionTitle { text: r.category; horizontal-stretch: 1; }
+                if root.query == "": Text {
+                    text: @tr("{} 个动作", root.category-counts[r.category-index]);
+                    font-size: 12px;
+                    color: Palette.foreground.with-alpha(0.5);
+                    vertical-alignment: bottom;
+                    height: 36px;
+                }
+            }
+            if r.header: Rectangle { height: 8px; }
+            Rectangle {
+                background: Theme.card;
+                border-top-left-radius: r.header ? Theme.radius : 0px;
+                border-top-right-radius: r.header ? Theme.radius : 0px;
+                border-bottom-left-radius: r.last ? Theme.radius : 0px;
+                border-bottom-right-radius: r.last ? Theme.radius : 0px;
+                VerticalLayout {
+                    padding-left: 16px;
+                    padding-right: 16px;
+                    SettingRow {
+                        first: r.header;
+                        label: r.label;
+                        icon: r.icon;
+                        ShortcutField {
+                            label: r.label;
+                            key: r.key;
+                            keys: r.keys;
+                            bound: r.bound;
+                            note: r.note;
+                            recording: r.recording;
+                            enabled: root.enabled;
+                            record => { root.record(i); }
+                            clear => { root.clear(i); }
+                        }
+                    }
+                }
+            }
+        }
+        if root.rows.length == 0: Text {
+            text: @tr("没有匹配的动作");
+            color: Palette.foreground.with-alpha(0.6);
+        }
+    }
+    // 导航层：叠在页面上（本身不接收鼠标），含顶部固定类别栏与右侧类别索引。
+    if root.show-index: Rectangle {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
+        // 滚过第一个类别标题后，在视口顶部固定显示当前类别名。
+        if root.view-top > root.offsets[0] + 1px: Rectangle {
+            x: 0px;
+            y: root.view-top;
+            width: root.width - 138px;
+            height: 32px;
+            background: Theme.content;
+            Text {
+                x: parent.width - self.width;
+                text: @tr("{} 个动作", root.category-counts[index.current]);
+                font-size: 12px;
+                color: Palette.foreground.with-alpha(0.5);
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+            Text {
+                x: 0px;
+                text: root.categories[index.current];
+                font-size: 13px;
+                font-weight: 600;
+                color: Palette.foreground.with-alpha(0.75);
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+            Rectangle {
+                y: parent.height - 1px;
+                height: 1px;
+                background: Theme.divider;
+            }
+        }
+        // 右侧类别索引：从第一个类别标题处开始，滚动时贴住视口顶部。
+        index := PageIndex {
+            x: root.width - 126px;
+            y: max(root.offsets[0], root.view-top + 8px);
+            width: 126px;
+            titles: root.categories;
+            offsets: root.offsets;
+            view-top: root.view-top;
+            page-y: root.y;
+            scroll-y <=> root.scroll-y;
+            scroll-limit: root.scroll-limit;
+            limit-height: root.view-top + root.view-height - self.y - 8px;
+        }
+    }
+}

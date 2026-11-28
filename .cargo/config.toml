@@ -1,0 +1,13 @@
+# 部分环境的 PATH 里 `cc` 不是系统 C 编译器；
+# 这里显式指定系统工具链，影响链接与 build script（cc crate）的 C/C++ 编译。
+[target.aarch64-apple-darwin]
+linker = "/usr/bin/cc"
+
+[target.x86_64-apple-darwin]
+linker = "/usr/bin/cc"
+
+[env]
+CC_aarch64_apple_darwin = "/usr/bin/cc"
+CXX_aarch64_apple_darwin = "/usr/bin/c++"
+CC_x86_64_apple_darwin = "/usr/bin/cc"
+CXX_x86_64_apple_darwin = "/usr/bin/c++"

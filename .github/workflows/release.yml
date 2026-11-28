@@ -1,0 +1,157 @@
+name: Release
+
+# 推送 v<版本> 或 v<版本>-rc.<n> 标签时构建两个平台的发布产物，并生成草稿 Release（不自动发布）。
+"on":
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install Rust 1.100.0
+        run: |
+          rustup toolchain install 1.100.0 --profile minimal
+          rustup target add --toolchain 1.100.0 x86_64-apple-darwin aarch64-apple-darwin
+          rustup override set 1.100.0
+      - name: Install cargo-about 0.9.3
+        run: |
+          file=cargo-about-0.9.3-aarch64-apple-darwin.tar.gz
+          curl -sSfL -o "$RUNNER_TEMP/$file" "https://github.com/EmbarkStudios/cargo-about/releases/download/0.9.3/$file"
+          echo "45520df8680978a6e7c4023ace0e3f311c73efc208cd68e5a7f4ed4822fa0349  $RUNNER_TEMP/$file" | shasum -a 256 -c -
+          tar -xzf "$RUNNER_TEMP/$file" -C "$RUNNER_TEMP"
+          mkdir -p "$RUNNER_TEMP/tools"
+          mv "$RUNNER_TEMP/cargo-about-0.9.3-aarch64-apple-darwin/cargo-about" "$RUNNER_TEMP/tools/"
+          echo "$RUNNER_TEMP/tools" >> "$GITHUB_PATH"
+      - name: Check tag against workspace version
+        run: scripts/release-version.sh "$GITHUB_REF_NAME"
+      - name: Import signing certificate
+        env:
+          P12_BASE64: ${{ secrets.MACOS_SIGNING_P12_BASE64 }}
+          P12_PASSWORD: ${{ secrets.MACOS_SIGNING_P12_PASSWORD }}
+        run: |
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          keychain_password="$(openssl rand -hex 16)"
+          printf '%s' "$P12_BASE64" | base64 --decode > "$RUNNER_TEMP/signing.p12"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          security import "$RUNNER_TEMP/signing.p12" -k "$keychain" -P "$P12_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          rm -f "$RUNNER_TEMP/signing.p12"
+          echo "SIGNING_KEYCHAIN=$keychain" >> "$GITHUB_ENV"
+          security find-identity -p codesigning "$keychain"
+      - name: Build dmg
+        run: scripts/mac-release.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos
+          path: target/dist/*.dmg
+          if-no-files-found: error
+      - name: Remove signing keychain
+        if: always()
+        run: |
+          if [ -n "${SIGNING_KEYCHAIN:-}" ]; then security delete-keychain "$SIGNING_KEYCHAIN"; fi
+
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-latest
+            rust_host: x86_64-pc-windows-msvc
+            about_sha256: 9e2942533ef1c592c4a70bdb384cae1550a3f5fc9ae40379b6662e3d2f16fe02
+          - arch: arm64
+            runner: windows-11-arm
+            rust_host: aarch64-pc-windows-msvc
+            about_sha256: f05a79c38eeffa45098091f6325682ef0801a1078b4e706e024585fa2bfb641b
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install Rust 1.100.0
+        shell: pwsh
+        run: |
+          if (-not (Get-Command rustup -ErrorAction SilentlyContinue)) {
+            $init = "$env:RUNNER_TEMP\rustup-init.exe"
+            Invoke-WebRequest "https://static.rust-lang.org/rustup/dist/${{ matrix.rust_host }}/rustup-init.exe" -OutFile $init
+            & $init -y --default-toolchain none --profile minimal
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            "$env:USERPROFILE\.cargo\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+            $env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"
+          }
+          rustup toolchain install 1.100.0 --profile minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustup override set 1.100.0
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+      - name: Install cargo-about 0.9.3
+        shell: pwsh
+        run: |
+          $file = "cargo-about-0.9.3-${{ matrix.rust_host }}.tar.gz"
+          Invoke-WebRequest "https://github.com/EmbarkStudios/cargo-about/releases/download/0.9.3/$file" -OutFile "$env:RUNNER_TEMP\$file"
+          if ((Get-FileHash -Algorithm SHA256 "$env:RUNNER_TEMP\$file").Hash -ne '${{ matrix.about_sha256 }}') { throw "cargo-about checksum mismatch" }
+          tar -xzf "$env:RUNNER_TEMP\$file" -C $env:RUNNER_TEMP
+          $tools = New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\tools"
+          Move-Item "$env:RUNNER_TEMP\cargo-about-0.9.3-${{ matrix.rust_host }}\cargo-about.exe" $tools
+          $tools.FullName | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+      - name: Install Inno Setup 7.1.1
+        shell: pwsh
+        run: |
+          $installer = "$env:RUNNER_TEMP\innosetup-7.1.1-x86.exe"
+          Invoke-WebRequest 'https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/innosetup-7.1.1-x86.exe' -OutFile $installer
+          if ((Get-FileHash -Algorithm SHA256 $installer).Hash -ne '03446e46f5da932e408881168c01afc59cc667cb5bc927d839c5526ace5cc0d3') { throw "Inno Setup checksum mismatch" }
+          $dir = "$env:RUNNER_TEMP\inno"
+          $p = Start-Process -FilePath $installer -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/CURRENTUSER', '/PORTABLE=1', "/DIR=$dir" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Inno Setup install failed (exit $($p.ExitCode))" }
+          "ISCC=$dir\ISCC.exe" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+      - name: Read app info and check tag
+        shell: bash
+        run: |
+          source scripts/app.env
+          version="$(scripts/release-version.sh "$GITHUB_REF_NAME")"
+          { echo "APP_NAME=$APP_NAME"; echo "APP_ID=$APP_ID"; echo "APP_VERSION=$version"; } >> "$GITHUB_ENV"
+      - name: Build installer and zip
+        shell: pwsh
+        run: ./packaging/windows/release.ps1 -Arch ${{ matrix.arch }} -AppName $env:APP_NAME -AppId $env:APP_ID -Version $env:APP_VERSION -Iscc $env:ISCC -OutDir target/dist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-${{ matrix.arch }}
+          path: target/dist/*
+          if-no-files-found: error
+
+  release:
+    needs: [macos, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          cd dist
+          sha256sum -- * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          prerelease=()
+          case "$GITHUB_REF_NAME" in *-rc.*) prerelease=(--prerelease) ;; esac
+          repo_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          notes="Installation: see the README ($repo_url#readme). Verify downloaded files against SHA256SUMS.txt.
+          安装方法见 README（${repo_url}/blob/main/README.zh-CN.md）；下载后可用 SHA256SUMS.txt 核对文件。"
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag "${prerelease[@]}" \
+            --title "TabTile ${GITHUB_REF_NAME#v}" --notes "$notes" -- *

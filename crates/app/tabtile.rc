@@ -1,0 +1,26 @@
+#pragma code_page(65001)
+
+// tabtile.exe 的应用图标（资源 ID 1）：资源管理器显示它，托盘图标也从这里按系统小图标尺寸加载。
+1 ICON "../../assets/icons/app.ico"
+
+// 两个产品 exe 共用此版本资源，版本来自各自包继承的工作区版本。
+1 VERSIONINFO
+FILEVERSION TABTILE_VERSION_NUMBERS
+PRODUCTVERSION TABTILE_VERSION_NUMBERS
+FILEOS 0x00040004
+FILETYPE 1
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "FileVersion", TABTILE_VERSION
+            VALUE "ProductVersion", TABTILE_VERSION
+            VALUE "ProductName", "TabTile"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END

@@ -1,0 +1,3 @@
+# 发布工作流在 Windows 构建机上也用 bash 读取这些文件，固定为 LF，避免行尾的 \r 混进变量值或 shebang。
+*.sh text eol=lf
+scripts/app.env text eol=lf

@@ -1,0 +1,19 @@
+# 许可扫描的目标和产品 release 构建一致。
+targets = ["x86_64-apple-darwin", "aarch64-apple-darwin"]
+ignore-build-dependencies = true
+ignore-dev-dependencies = true
+private = { ignore = true }
+
+accepted = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Unicode-3.0",
+    "Zlib",
+    "0BSD",
+    "CC0-1.0",
+    "Unlicense",
+    "LicenseRef-Slint-Royalty-free-2.0",
+]

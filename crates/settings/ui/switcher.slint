@@ -1,0 +1,371 @@
+// 切换器页：每套一个标签（可新增、删除），每套的组合键、样式、各下拉项与按键提示；全局的出现位置与显示延迟。
+import { Button, LineEdit, Switch, Palette } from "std-widgets.slint";
+import { PopupButton } from "popup_button.slint";
+import { Divider, Group, PageHead, SectionTitle, SettingRow, TextButton, Theme } from "widgets.slint";
+import { ShortcutField, KeyCaps } from "shortcut_field.slint";
+import { StylePreview } from "style_preview.slint";
+
+// 一套切换快捷键的标签：套名、组合键文字与键帽。
+export struct SetTabData {
+    title: string,
+    // 组合键的显示文字（如 ⌘Tab），用于可访问名称。
+    key: string,
+    keys: [string],
+}
+
+// 一个下拉项：`field` 为 Rust 侧 SetField 的编号，`index` 为当前选项下标。
+export struct FieldRow {
+    label: string,
+    field: int,
+    options: [string],
+    index: int,
+}
+
+// 样式卡片：小样机 + 名称，选中时描边。
+component StyleCard inherits Rectangle {
+    in property <string> title;
+    in property <int> kind;
+    // 小样机里三个示例应用的图标、应用名与窗口标题。
+    in property <[image]> icons;
+    in property <[string]> names;
+    in property <[string]> titles;
+    in property <bool> selected;
+    in property <bool> enabled;
+    callback clicked;
+    property <bool> dark: Palette.color-scheme == ColorScheme.dark;
+    horizontal-stretch: 1;
+    min-width: 140px;
+    max-width: 208px;
+    border-radius: 12px;
+    border-width: root.selected ? 2px : 1px;
+    border-color: root.selected ? Theme.accent : Palette.border;
+    background: root.selected ? Theme.accent.with-alpha(0.08) : Palette.foreground.with-alpha(0.03);
+    VerticalLayout {
+        padding: 8px;
+        spacing: 6px;
+        // 小样机：按 180×100 的比例画出这种样式的弹窗，随深浅色换配色。
+        StylePreview {
+            kind: root.kind;
+            dark: root.dark;
+            icons: root.icons;
+            names: root.names;
+            titles: root.titles;
+        }
+        Text { text: root.title; font-size: 13px; horizontal-alignment: center; }
+    }
+    TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// 标签：“第 N 套 · 组合键”。
+// 一套的索引标签：顶边色标、套名与组合键键帽；选中的标签用卡片色并与下方套卡片相连，未选中的略凹。
+component SetTab inherits Rectangle {
+    in property <string> title;
+    in property <string> key;
+    in property <[string]> keys;
+    in property <color> mark;
+    in property <bool> active;
+    callback clicked;
+    height: 38px;
+    width: row.preferred-width;
+    border-top-left-radius: 9px;
+    border-top-right-radius: 9px;
+    clip: true;
+    // 未选中的标签比内容区略深（深色模式下向黑色加深），选中的与卡片同色，相连关系在两种模式下都看得出。
+    background: root.active ? Theme.card : touch.has-hover ? Theme.tab-recess-hover : Theme.tab-recess;
+    accessible-role: tab;
+    accessible-label: root.title + " " + root.key;
+    accessible-item-selected: root.active;
+    accessible-action-default => { root.clicked(); }
+    Rectangle {
+        y: 0px;
+        height: 3px;
+        background: root.active ? root.mark : root.mark.with-alpha(0.5);
+    }
+    row := HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        padding-top: 3px;
+        spacing: 8px;
+        Text {
+            text: root.title;
+            font-size: 13px;
+            font-weight: root.active ? 600 : 400;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+        KeyCaps { keys: root.keys; }
+    }
+    touch := TouchArea { clicked => { root.clicked(); } }
+}
+
+// 标签行末尾的“新增”：加号图标加文字，与标签同高，无色标；可用 Tab 聚焦，空格或回车触发。
+component AddTab inherits FocusScope {
+    callback clicked;
+    height: 38px;
+    width: row.preferred-width;
+    accessible-role: button;
+    accessible-label: @tr("新增");
+    accessible-action-default => {
+        if (root.enabled) { root.clicked(); }
+    }
+    key-pressed(event) => {
+        if (event.text == " " || event.text == Key.Return) {
+            root.clicked();
+            return accept;
+        }
+        reject
+    }
+    Rectangle {
+        border-top-left-radius: 9px;
+        border-top-right-radius: 9px;
+        border-width: root.has-focus ? 2px : 0px;
+        border-color: Theme.accent.with-alpha(0.6);
+        background: touch.has-hover && root.enabled ? Palette.foreground.with-alpha(0.06) : transparent;
+        opacity: root.enabled ? 1 : 0.5;
+        row := HorizontalLayout {
+            padding-left: 12px;
+            padding-right: 14px;
+            padding-top: 3px;
+            spacing: 6px;
+            VerticalLayout {
+                alignment: center;
+                Image {
+                    source: @image-url("icons/plus.svg");
+                    width: 14px;
+                    height: 14px;
+                    colorize: Palette.foreground.with-alpha(0.7);
+                }
+            }
+            Text {
+                text: @tr("新增");
+                font-size: 13px;
+                color: Palette.foreground.with-alpha(0.7);
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+        }
+        touch := TouchArea {
+            enabled: root.enabled;
+            clicked => {
+                root.focus();
+                root.clicked();
+            }
+        }
+    }
+}
+
+export component SwitcherPage inherits VerticalLayout {
+    in property <bool> mac;
+    in property <bool> enabled;
+    in property <[SetTabData]> tabs;
+    in-out property <int> current;
+    in property <string> key;
+    in property <[string]> keys;
+    in property <string> note;
+    in property <bool> recording;
+    // 正在为“新增一套”录制，及其未保存的原因。
+    in property <bool> adding;
+    in property <string> add-note;
+    in-out property <int> style;
+    in property <[FieldRow]> fields;
+    in-out property <bool> show-hints;
+    in-out property <int> position;
+    in-out property <string> delay-text;
+    // 样式卡示例里的三个系统自带应用（左、中、右）。
+    in property <[image]> sample-icons;
+    in property <[string]> sample-names;
+    in property <[string]> sample-titles;
+    callback select(int);
+    callback add();
+    callback delete();
+    callback record();
+    callback style-changed(int);
+    callback field-changed(int, int);
+    callback hints-toggled(bool);
+    callback position-changed(int);
+    callback delay-edited(string);
+    callback show-permissions();
+    alignment: start;
+    spacing: 8px;
+    PageHead { title: @tr("切换器"); subtitle: @tr("组合键、范围和样式"); }
+    // 标签行：每套一张索引标签，末尾“新增”；新增录制中该位置改为录制提示。
+    HorizontalLayout {
+        spacing: 4px;
+        alignment: start;
+        for t[i] in root.tabs: SetTab {
+            title: t.title;
+            key: t.key;
+            keys: t.keys;
+            mark: Theme.set-colors[Math.mod(i, Theme.set-colors.length)];
+            active: i == root.current;
+            clicked => {
+                root.current = i;
+                root.select(i);
+            }
+        }
+        if !root.adding: AddTab {
+            enabled: root.enabled;
+            clicked => { root.add(); }
+        }
+        if root.adding: Text {
+            text: @tr("按下组合键…（Esc 取消）");
+            color: Theme.accent;
+            vertical-alignment: center;
+            font-size: 13px;
+        }
+    }
+    if root.add-note != "": Text {
+        text: root.add-note;
+        color: Theme.danger;
+        font-size: 12px;
+    }
+    // 套卡片：只装当前这一套的设置；第一张标签选中时左上角不圆角，与标签相连。
+    Rectangle {
+        background: Theme.card;
+        border-radius: Theme.radius;
+        border-top-left-radius: root.current == 0 ? 0px : Theme.radius;
+        border-width: 1px;
+        border-color: Theme.card-border;
+        drop-shadow-blur: 2px;
+        drop-shadow-offset-y: 1px;
+        drop-shadow-color: Theme.card-shadow;
+        VerticalLayout {
+            padding-left: 16px;
+            padding-right: 16px;
+            SettingRow {
+                first: true;
+                label: @tr("切换组合键");
+                ShortcutField {
+                    label: @tr("切换组合键");
+                    key: root.key;
+                    keys: root.keys;
+                    bound: true;
+                    note: root.note;
+                    recording: root.recording;
+                    enabled: root.enabled;
+                    clearable: false;
+                    record => { root.record(); }
+                }
+            }
+            Divider { }
+            VerticalLayout {
+                padding-top: 10px;
+                padding-bottom: 10px;
+                spacing: 8px;
+                Text { text: @tr("切换器样式"); font-size: 14px; }
+                HorizontalLayout {
+                    spacing: 12px;
+                    alignment: start;
+                    padding-top: 6px;
+                    padding-bottom: 6px;
+                    for title[i] in [@tr("应用图标"), @tr("缩略图"), @tr("标题列表")]: StyleCard {
+                        title: title;
+                        kind: i;
+                        icons: root.sample-icons;
+                        names: root.sample-names;
+                        titles: root.sample-titles;
+                        selected: i == root.style;
+                        enabled: root.enabled;
+                        clicked => {
+                            root.style = i;
+                            root.style-changed(i);
+                        }
+                    }
+                }
+                if root.mac && root.style == 1: HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    Text { text: @tr("缩略图需要屏幕录制权限。"); font-size: 12px; color: Palette.foreground.with-alpha(0.7); vertical-alignment: center; }
+                    Button { text: @tr("查看权限"); enabled: root.enabled; clicked => { root.show-permissions(); } }
+                }
+            }
+            Divider { }
+            Text {
+                text: @tr("窗口范围与排序");
+                font-size: 14px;
+                height: 40px;
+                vertical-alignment: center;
+            }
+            for f[i] in root.fields: SettingRow {
+                first: false;
+                label: f.label;
+                PopupButton {
+                    name: f.label;
+                    enabled: root.enabled;
+                    width: 200px;
+                    model: f.options;
+                    current-index: f.index;
+                    selected => { root.field-changed(f.field, self.current-index); }
+                }
+            }
+            SettingRow {
+                label: @tr("显示按键提示");
+                Switch {
+                    enabled: root.enabled;
+                    checked <=> root.show-hints;
+                    toggled => { root.hints-toggled(self.checked); }
+                }
+            }
+            if root.tabs.length > 1: Divider { }
+            if root.tabs.length > 1: HorizontalLayout {
+                alignment: end;
+                padding-top: 10px;
+                padding-bottom: 12px;
+                TextButton {
+                    text: @tr("删除此套");
+                    tint: Theme.danger;
+                    enabled: root.enabled;
+                    clicked => { root.delete(); }
+                }
+            }
+        }
+    }
+    SectionTitle { text: @tr("全部套共用"); }
+    Group {
+        SettingRow {
+            first: true;
+            label: @tr("出现位置");
+            PopupButton {
+                name: @tr("出现位置");
+                enabled: root.enabled;
+                width: 200px;
+                model: [@tr("鼠标所在屏幕"), @tr("焦点窗口所在屏幕"), @tr("主屏幕")];
+                current-index <=> root.position;
+                selected => { root.position-changed(self.current-index); }
+            }
+        }
+        // 出现位置示意：三块屏（星标为主屏、橙色窗口为焦点窗口、箭头为鼠标），小切换器画在所选的屏上。
+        HorizontalLayout {
+            alignment: end;
+            padding-top: 6px;
+            padding-bottom: 6px;
+            Image {
+                width: 156px;
+                height: 48px;
+                source: root.position == 0
+                    ? (Palette.color-scheme == ColorScheme.dark ? @image-url("images/position/MouseScreen-dark.svg") : @image-url("images/position/MouseScreen-light.svg"))
+                    : root.position == 1
+                    ? (Palette.color-scheme == ColorScheme.dark ? @image-url("images/position/FocusedWindowScreen-dark.svg") : @image-url("images/position/FocusedWindowScreen-light.svg"))
+                    : (Palette.color-scheme == ColorScheme.dark ? @image-url("images/position/PrimaryScreen-dark.svg") : @image-url("images/position/PrimaryScreen-light.svg"));
+            }
+        }
+        SettingRow {
+            label: @tr("显示延迟（毫秒）");
+            LineEdit {
+                enabled: root.enabled;
+                width: 120px;
+                text <=> root.delay-text;
+                accepted(t) => { root.delay-edited(t); }
+                changed has-focus => {
+                    if !self.has-focus {
+                        root.delay-edited(self.text);
+                    }
+                }
+            }
+        }
+    }
+}

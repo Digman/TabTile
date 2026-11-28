@@ -1,0 +1,289 @@
+// 通用页：登录时启动、菜单栏（托盘）图标、连按行为与窗口间隙、鼠标拖动窗口、鼠标悬停聚焦。
+// 窗口够宽时右侧竖排 4 组的快速导航（公用的 PageIndex），滚过第一组后顶部固定显示当前组名。
+import { Switch, LineEdit, Palette } from "std-widgets.slint";
+import { PopupButton } from "popup_button.slint";
+import { Group, ModsField, PageHead, SectionTitle, SettingRow, Theme } from "widgets.slint";
+import { PageIndex } from "page_index.slint";
+
+export component GeneralPage inherits Rectangle {
+    in property <bool> mac;
+    in property <bool> enabled;
+    in-out property <bool> login-on;
+    in property <string> login-note;
+    in-out property <bool> menu-icon;
+    in-out property <int> language;
+    callback language-changed(int);
+    in-out property <int> repeat-mode;
+    in-out property <string> gap-text;
+    in-out property <bool> gap-outer;
+    callback login-toggled(bool);
+    callback menu-icon-toggled(bool);
+    callback repeat-mode-changed(int);
+    callback gap-edited(string);
+    callback gap-outer-toggled(bool);
+    in-out property <bool> drag-enabled;
+    // 两组修饰键的选中状态，依次为 ⌃ ⌥ ⇧ ⌘（Windows 为 Ctrl Alt Shift Win）。
+    in property <[bool]> drag-move;
+    in property <[bool]> drag-resize;
+    in property <string> drag-move-hint;
+    in property <string> drag-resize-hint;
+    in property <string> drag-error;
+    callback drag-enabled-toggled(bool);
+    // 参数：0 移动、1 调整大小；修饰键序号 0 到 3。
+    callback drag-mod-toggled(int, int);
+    in-out property <bool> hover-enabled;
+    in-out property <bool> hover-stop;
+    in-out property <bool> hover-multi;
+    in-out property <bool> hover-change;
+    in-out property <bool> hover-space;
+    // 等待时间的下拉序号（50、100、200、400、800 毫秒）与暂停键的下拉序号（Ctrl、Alt/Option、不使用）。
+    in-out property <int> hover-delay;
+    in-out property <int> hover-key;
+    // 参数：0 总开关、1 停下才切换、2 仅两块及以上显示器、3 仅移到另一块显示器、4 切换桌面后不自动聚焦。
+    callback hover-toggled(int, bool);
+    callback hover-delay-changed(int);
+    callback hover-key-changed(int);
+    property <[string]> mod-labels: root.mac ? [@tr("⌃"), @tr("⌥"), @tr("⇧"), @tr("⌘")] : [@tr("Ctrl"), @tr("Alt"), @tr("Shift"), @tr("Win")];
+    // 外层滚动区的内容位置（向下滚动为负）、最大滚动距离与可见高度。
+    in-out property <length> scroll-y;
+    in property <length> scroll-limit;
+    in property <length> view-height;
+    // 窗口够宽（由外层按窗口宽度判断，避免与本页宽度形成绑定环）。
+    in property <bool> wide: true;
+    property <bool> show-index: root.wide;
+    // 视口顶部在本页中的纵坐标。
+    property <length> view-top: -root.scroll-y - root.y;
+    property <[string]> groups: [@tr("启动与外观"), @tr("窗口布局"), @tr("鼠标拖动窗口"), @tr("鼠标悬停聚焦")];
+    // 4 个分组标题在本页中的纵坐标。
+    property <[length]> offsets: [g0.y, g1.y, g2.y, g3.y];
+    lay := VerticalLayout {
+        alignment: start;
+        spacing: 8px;
+        padding-right: root.show-index ? 138px : 0px;
+        PageHead { title: @tr("通用"); subtitle: @tr("启动、窗口间隙与鼠标"); }
+        g0 := SectionTitle { text: @tr("启动与外观"); }
+        Group {
+            SettingRow {
+                first: true;
+                label: @tr("界面语言");
+                PopupButton {
+                    name: @tr("界面语言");
+                    enabled: root.enabled;
+                    width: 200px;
+                    model: [@tr("跟随系统"), "简体中文", @tr("English")];
+                    current-index <=> root.language;
+                    selected => { root.language-changed(self.current-index); }
+                }
+            }
+            SettingRow {
+                label: @tr("登录时启动");
+                note: @tr("如果以前在系统设置里手动添加过 TabTile，请删掉那一条，避免重复启动。");
+                Switch {
+                    enabled: root.enabled;
+                    checked <=> root.login-on;
+                    toggled => { root.login-toggled(self.checked); }
+                }
+            }
+            if root.login-note != "": Text {
+                text: root.login-note;
+                color: Theme.danger;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+            SettingRow {
+                label: root.mac ? @tr("显示菜单栏图标") : @tr("显示托盘图标");
+                note: root.menu-icon ? "" : (root.mac ? @tr("隐藏后，再次打开 TabTile 即可进入设置。") : @tr("再次运行 TabTile 即可进入设置。"));
+                Switch {
+                    enabled: root.enabled;
+                    checked <=> root.menu-icon;
+                    toggled => { root.menu-icon-toggled(self.checked); }
+                }
+            }
+        }
+        g1 := SectionTitle { text: @tr("窗口布局"); }
+        Group {
+            SettingRow {
+                first: true;
+                label: @tr("连按同一快捷键");
+                PopupButton {
+                    name: @tr("连按同一快捷键");
+                    enabled: root.enabled;
+                    width: 200px;
+                    model: [@tr("不动作"), @tr("循环尺寸"), @tr("跨到相邻显示器")];
+                    current-index <=> root.repeat-mode;
+                    selected => { root.repeat-mode-changed(self.current-index); }
+                }
+            }
+            SettingRow {
+                label: @tr("窗口间隙（{}）", root.mac ? @tr("pt") : @tr("DIP"));
+                gap := LineEdit {
+                    enabled: root.enabled;
+                    width: 120px;
+                    text <=> root.gap-text;
+                    accepted(t) => { root.gap-edited(t); }
+                    changed has-focus => {
+                        if !self.has-focus {
+                            root.gap-edited(self.text);
+                        }
+                    }
+                }
+            }
+            SettingRow {
+                label: @tr("间隙也应用于屏幕边缘");
+                Switch {
+                    enabled: root.enabled;
+                    checked <=> root.gap-outer;
+                    toggled => { root.gap-outer-toggled(self.checked); }
+                }
+            }
+        }
+        g2 := SectionTitle { text: @tr("鼠标拖动窗口"); }
+        Group {
+            SettingRow {
+                first: true;
+                label: @tr("用鼠标拖动窗口");
+                note: @tr("按住修饰键，移动鼠标即可移动窗口");
+                Switch {
+                    enabled: root.enabled;
+                    checked <=> root.drag-enabled;
+                    toggled => { root.drag-enabled-toggled(self.checked); }
+                }
+            }
+            SettingRow {
+                label: @tr("移动窗口");
+                note: root.drag-move-hint;
+                ModsField {
+                    labels: root.mod-labels;
+                    on: root.drag-move;
+                    enabled: root.enabled && root.drag-enabled;
+                    toggled(i) => { root.drag-mod-toggled(0, i); }
+                }
+            }
+            SettingRow {
+                label: @tr("调整大小");
+                note: root.drag-resize-hint == "" ? @tr("从离开始移动处最近的角或边调整") : @tr("从离开始移动处最近的角或边调整。{}", root.drag-resize-hint);
+                ModsField {
+                    labels: root.mod-labels;
+                    on: root.drag-resize;
+                    enabled: root.enabled && root.drag-enabled;
+                    toggled(i) => { root.drag-mod-toggled(1, i); }
+                }
+            }
+        }
+        if root.drag-error != "": Text {
+            text: root.drag-error;
+            color: Theme.danger;
+            font-size: 12px;
+        }
+        g3 := SectionTitle { text: @tr("鼠标悬停聚焦"); }
+        Group {
+            SettingRow {
+                first: true;
+                label: @tr("鼠标停留的窗口自动获得焦点");
+                note: @tr("鼠标停在哪个窗口上，就把它提到最前面并获得焦点");
+                Switch {
+                    enabled: root.enabled;
+                    checked <=> root.hover-enabled;
+                    toggled => { root.hover-toggled(0, self.checked); }
+                }
+            }
+            SettingRow {
+                label: @tr("鼠标停下后才切换");
+                Switch {
+                    enabled: root.enabled && root.hover-enabled;
+                    checked <=> root.hover-stop;
+                    toggled => { root.hover-toggled(1, self.checked); }
+                }
+            }
+            SettingRow {
+                label: @tr("等待时间");
+                note: root.hover-stop ? @tr("鼠标停下多久后切换") : @tr("鼠标移入窗口多久后切换");
+                PopupButton {
+                    name: @tr("等待时间");
+                    enabled: root.enabled && root.hover-enabled;
+                    width: 140px;
+                    model: [@tr("{} 毫秒", 50), @tr("{} 毫秒", 100), @tr("{} 毫秒", 200), @tr("{} 毫秒", 400), @tr("{} 毫秒", 800)];
+                    current-index <=> root.hover-delay;
+                    selected => { root.hover-delay-changed(self.current-index); }
+                }
+            }
+            SettingRow {
+                label: @tr("仅在连接两块及以上显示器时");
+                Switch {
+                    enabled: root.enabled && root.hover-enabled;
+                    checked <=> root.hover-multi;
+                    toggled => { root.hover-toggled(2, self.checked); }
+                }
+            }
+            SettingRow {
+                label: @tr("仅在移到另一块显示器时");
+                Switch {
+                    enabled: root.enabled && root.hover-enabled;
+                    checked <=> root.hover-change;
+                    toggled => { root.hover-toggled(3, self.checked); }
+                }
+            }
+            if root.mac: SettingRow {
+                label: @tr("切换桌面后不自动聚焦");
+                Switch {
+                    enabled: root.enabled && root.hover-enabled;
+                    checked <=> root.hover-space;
+                    toggled => { root.hover-toggled(4, self.checked); }
+                }
+            }
+            SettingRow {
+                label: @tr("按住此键时暂停");
+                PopupButton {
+                    name: @tr("按住此键时暂停");
+                    enabled: root.enabled && root.hover-enabled;
+                    width: 140px;
+                    model: root.mac ? [@tr("⌃ Control"), @tr("⌥ Option"), @tr("不使用")] : [@tr("Ctrl"), @tr("Alt"), @tr("不使用")];
+                    current-index <=> root.hover-key;
+                    selected => { root.hover-key-changed(self.current-index); }
+                }
+            }
+        }
+    }
+    // 导航层：叠在页面上（本身不接收鼠标），含顶部固定组名与右侧分组索引。
+    if root.show-index: Rectangle {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
+        // 滚过第一个分组标题后，在视口顶部固定显示当前组名。
+        if root.view-top > root.offsets[0] + 1px: Rectangle {
+            x: 0px;
+            y: root.view-top;
+            width: root.width - 138px;
+            height: 32px;
+            background: Theme.content;
+            Text {
+                x: 0px;
+                text: root.groups[index.current];
+                font-size: 13px;
+                font-weight: 600;
+                color: Palette.foreground.with-alpha(0.75);
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+            Rectangle {
+                y: parent.height - 1px;
+                height: 1px;
+                background: Theme.divider;
+            }
+        }
+        // 右侧分组索引：从第一个分组标题处开始，滚动时贴住视口顶部。
+        index := PageIndex {
+            x: root.width - 126px;
+            y: max(root.offsets[0], root.view-top + 8px);
+            width: 126px;
+            titles: root.groups;
+            offsets: root.offsets;
+            view-top: root.view-top;
+            page-y: root.y;
+            scroll-y <=> root.scroll-y;
+            scroll-limit: root.scroll-limit;
+            limit-height: root.view-top + root.view-height - self.y - 8px;
+        }
+    }
+}

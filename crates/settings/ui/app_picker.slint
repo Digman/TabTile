@@ -1,0 +1,89 @@
+// 应用列表：例外应用页“从运行中的应用添加…”使用；也定义两张表共用的应用行。
+import { Button, ListView, Palette } from "std-widgets.slint";
+import { Theme } from "widgets.slint";
+
+// 一个应用：名称、标识；例外表另有“不拦截”时机与是否在切换器中隐藏。
+export struct AppRow {
+    name: string,
+    id: string,
+    mode: int,
+    hide: bool,
+}
+
+// 从运行中的应用里选一个（窗口内的浮层）。
+export component AppPicker inherits Rectangle {
+    in property <[AppRow]> apps;
+    in property <bool> loading;
+    callback choose(int);
+    callback cancel();
+    background: Theme.scrim;
+    TouchArea { }
+    // 键盘选中的行；移动时让该行保持在列表可见范围内（行高 44px）。
+    property <int> picked: 0;
+    function pick(i: int) {
+        root.picked = max(0, min(root.apps.length - 1, i));
+        if (root.picked * 44px + list.content-y < 0px) {
+            list.content-y = -root.picked * 44px;
+        }
+        if ((root.picked + 1) * 44px + list.content-y > list.visible-height) {
+            list.content-y = list.visible-height - (root.picked + 1) * 44px;
+        }
+    }
+
+    // 打开时取得键盘焦点：上下键移动选中行，回车选择该应用，Esc 取消。卡片放在本元素内，焦点在按钮上时 Esc 也会传到这里。
+    FocusScope {
+        init => { self.focus(); }
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.cancel();
+                return accept;
+            }
+            if (event.text == Key.UpArrow) {
+                root.pick(root.picked - 1);
+                return accept;
+            }
+            if (event.text == Key.DownArrow) {
+                root.pick(root.picked + 1);
+                return accept;
+            }
+            if (event.text == Key.Return && root.apps.length > 0) {
+                root.choose(root.picked);
+                return accept;
+            }
+            reject
+        }
+        Rectangle {
+            width: 440px;
+            height: 420px;
+            border-radius: 12px;
+            background: Theme.card;
+            drop-shadow-blur: 24px;
+            drop-shadow-color: #00000040;
+            VerticalLayout {
+                padding: 20px;
+                spacing: 10px;
+                Text { text: @tr("选择运行中的应用"); font-size: 17px; font-weight: 600; }
+                if root.loading: Text { text: @tr("正在读取…"); color: Palette.foreground.with-alpha(0.6); }
+                list := ListView {
+                    vertical-stretch: 1;
+                    for a[i] in root.apps: Rectangle {
+                        height: 44px;
+                        background: i == root.picked ? Theme.accent.with-alpha(0.16) : touch.has-hover ? Theme.accent.with-alpha(0.1) : transparent;
+                        border-radius: 6px;
+                        VerticalLayout {
+                            padding-left: 10px;
+                            alignment: center;
+                            Text { text: a.name; font-size: 14px; }
+                            Text { text: a.id; font-size: 11px; color: Palette.foreground.with-alpha(0.55); }
+                        }
+                        touch := TouchArea { clicked => { root.choose(i); } }
+                    }
+                }
+                HorizontalLayout {
+                    alignment: end;
+                    Button { text: @tr("取消"); clicked => { root.cancel(); } }
+                }
+            }
+        }
+    }
+}

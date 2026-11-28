@@ -1,0 +1,94 @@
+name: CI
+
+"on":
+  # 只在推送分支时运行；版本标签指向已在 main 上测过的提交，由 release.yml 负责构建。
+  push:
+    branches: ['**']
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Select Rust 1.100.0
+        run: |
+          rustup toolchain install 1.100.0 --profile minimal
+          rustup override set 1.100.0
+      - name: Build workspace
+        run: cargo build --workspace --locked
+      - name: Run headless tests
+        run: >-
+          cargo test --locked
+          -p tabtile-core -p tabtile-ipc -p tabtile-platform -p tabtile -p tabtile-settings
+          -p tabtile-itest
+
+  macos-intel:
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Select Rust 1.100.0
+        run: |
+          rustup toolchain install 1.100.0 --profile minimal
+          rustup override set 1.100.0
+      - name: Build workspace
+        run: cargo build --workspace --locked
+      - name: Run headless tests
+        run: >-
+          cargo test --locked
+          -p tabtile-core -p tabtile-ipc -p tabtile-platform -p tabtile -p tabtile-settings
+          -p tabtile-itest
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Select Rust 1.100.0
+        run: |
+          rustup toolchain install 1.100.0 --profile minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustup override set 1.100.0
+      - name: Build workspace
+        run: cargo build --workspace --locked
+      - name: Run headless tests
+        run: >-
+          cargo test --locked
+          -p tabtile-core -p tabtile-ipc -p tabtile-platform -p tabtile -p tabtile-settings
+          -p tabtile-itest
+
+  windows-arm:
+    runs-on: windows-11-arm
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install Rust 1.100.0
+        shell: pwsh
+        run: |
+          if (-not (Get-Command rustup -ErrorAction SilentlyContinue)) {
+            $init = "$env:RUNNER_TEMP\rustup-init.exe"
+            Invoke-WebRequest "https://static.rust-lang.org/rustup/dist/aarch64-pc-windows-msvc/rustup-init.exe" -OutFile $init
+            & $init -y --default-toolchain none --profile minimal
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            "$env:USERPROFILE\.cargo\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+            $env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"
+          }
+          rustup toolchain install 1.100.0 --profile minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustup override set 1.100.0
+      - name: Build workspace
+        run: cargo build --workspace --locked
+      - name: Run headless tests
+        run: >-
+          cargo test --locked
+          -p tabtile-core -p tabtile-ipc -p tabtile-platform -p tabtile -p tabtile-settings
+          -p tabtile-itest

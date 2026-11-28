@@ -1,0 +1,138 @@
+// 显示器页：上半为按排布缩放的显示器示意图（编号与主屏标记），下半为“移到下一块/上一块显示器”与
+// “移到第 N 块显示器”两组快捷键。
+// 编号由常驻程序给出（与布局计算同一排序），本页只按给定顺序画。
+import { Palette } from "std-widgets.slint";
+import { Group, PageHead, SectionTitle, SettingRow, Theme } from "widgets.slint";
+import { ShortcutField } from "shortcut_field.slint";
+
+// 示意图里的一块显示器：位置与大小按全部显示器的包围盒归一化（最长边为 1），编号从 1 起。
+export struct DisplayBox {
+    x: float,
+    y: float,
+    w: float,
+    h: float,
+    number: int,
+    primary: bool,
+}
+
+// “移到第 N 块显示器”的一行；`connected` 为假时这块显示器当前没有连接（快捷键保留，按下不动作）。
+export struct DisplayRow {
+    label: string,
+    key: string,
+    keys: [string],
+    bound: bool,
+    note: string,
+    recording: bool,
+    connected: bool,
+}
+
+// 快捷键列表中的一行：未连接的半透明并注明，快捷键照常可录可清。
+component DisplayRowItem inherits Rectangle {
+    in property <DisplayRow> item;
+    in property <bool> first;
+    in property <bool> enabled;
+    callback record();
+    callback clear();
+    opacity: root.item.connected ? 1 : 0.5;
+    SettingRow {
+        first: root.first;
+        label: root.item.label;
+        note: root.item.connected ? "" : @tr("未连接，按下时不动作");
+        ShortcutField {
+            label: root.item.label;
+            key: root.item.key;
+            keys: root.item.keys;
+            bound: root.item.bound;
+            note: root.item.note;
+            recording: root.item.recording;
+            enabled: root.enabled;
+            record => { root.record(); }
+            clear => { root.clear(); }
+        }
+    }
+}
+
+export component DisplaysPage inherits VerticalLayout {
+    in property <[DisplayBox]> boxes;
+    // “移到下一块显示器”“移到上一块显示器”两行。
+    in property <[DisplayRow]> adjacent-rows;
+    in property <[DisplayRow]> rows;
+    // 示意图内容的归一化宽与高（最长边为 1）。
+    in property <float> extent-w: 1;
+    in property <float> extent-h: 1;
+    in property <bool> enabled;
+    // 参数为相邻组的行号（0 下一块、1 上一块）。
+    callback adjacent-record(int);
+    callback adjacent-clear(int);
+    // 参数为行号（即显示器序号减 1）。
+    callback record(int);
+    callback clear(int);
+    alignment: start;
+    spacing: 8px;
+    PageHead { title: @tr("显示器"); subtitle: @tr("编号按排布从左到右、再从上到下"); }
+    Group {
+        diagram := Rectangle {
+            height: 170px;
+            // 按可用区域等比缩放（四周留 16px），整体居中。
+            property <length> unit: min((self.width - 32px) / max(root.extent-w, 0.01), (self.height - 32px) / max(root.extent-h, 0.01));
+            property <length> left: (self.width - root.extent-w * self.unit) / 2;
+            property <length> top: (self.height - root.extent-h * self.unit) / 2;
+            for b in root.boxes: Rectangle {
+                x: diagram.left + b.x * diagram.unit + 2px;
+                y: diagram.top + b.y * diagram.unit + 2px;
+                width: b.w * diagram.unit - 4px;
+                height: b.h * diagram.unit - 4px;
+                border-radius: 6px;
+                border-width: 1.5px;
+                border-color: b.primary ? Theme.accent : Palette.foreground.with-alpha(0.3);
+                background: Palette.foreground.with-alpha(0.05);
+                accessible-role: text;
+                // 主屏标记也报给读屏软件（方框里的“主屏”文字不进辅助功能树）。
+                accessible-label: b.primary ? @tr("显示器 {}，主屏", b.number) : @tr("显示器 {}", b.number);
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 2px;
+                    Text {
+                        text: "\{b.number}";
+                        font-size: 22px;
+                        font-weight: 600;
+                        horizontal-alignment: center;
+                        accessible-role: none;
+                    }
+                    if b.primary: Text {
+                        text: @tr("主屏");
+                        font-size: 11px;
+                        color: Theme.accent;
+                        horizontal-alignment: center;
+                        accessible-role: none;
+                    }
+                }
+            }
+        }
+    }
+    if root.boxes.length < 2: Text {
+        text: @tr("连接两块及以上显示器时才用得上");
+        font-size: 12px;
+        color: Palette.foreground.with-alpha(0.6);
+    }
+    SectionTitle { text: @tr("移到相邻显示器"); }
+    Group {
+        for r[i] in root.adjacent-rows: DisplayRowItem {
+            item: r;
+            first: i == 0;
+            enabled: root.enabled;
+            record => { root.adjacent-record(i); }
+            clear => { root.adjacent-clear(i); }
+        }
+    }
+    SectionTitle { text: @tr("移到指定显示器"); }
+    Group {
+        for r[i] in root.rows: DisplayRowItem {
+            item: r;
+            first: i == 0;
+            enabled: root.enabled;
+            record => { root.record(i); }
+            clear => { root.clear(i); }
+        }
+    }
+}

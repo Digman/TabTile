@@ -1,0 +1,17 @@
+//! TabTile 与平台无关的核心：几何、布局计算、连按与恢复、快捷键模型、配置与窗口切换器。
+
+pub mod action;
+pub mod app_info;
+pub mod binding;
+pub mod config;
+pub mod custom;
+pub mod drag;
+pub mod geometry;
+pub mod hover_focus;
+pub mod i18n;
+pub mod layout;
+pub mod repeat;
+pub mod restore;
+pub mod shortcut;
+pub mod switcher;
+pub mod update;

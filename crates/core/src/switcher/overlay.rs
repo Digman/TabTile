@@ -1,0 +1,563 @@
+//! 浮层的内容与排布：由会话算出平台要画的图标格、文字和每行个数，以及浮层显示在哪块屏幕。
+
+use super::layout::{DEFAULT_ASPECT, FOOTER_GAP, LINE_H, PanelLayout, TITLE_GAP, TITLE_H};
+use super::model::{AppId, Badge, ItemId};
+use super::session::Session;
+use super::{OverlayPosition, Style};
+use crate::geometry::{Display, Rect};
+use crate::i18n::{self, Lang};
+use crate::repeat::WindowKey;
+
+/// 图标格边长（逻辑单位）：图标 150 加四周留白。
+pub const TILE: f64 = 170.0;
+/// 图标在格内四周的留白：图标边长 = TILE − 2 × ICON_INSET = 150。
+pub const ICON_INSET: f64 = 10.0;
+/// 图标样式选中环在格内每边的内缩：环边长 = TILE − 2 × RING_INSET = 156。
+pub const RING_INSET: f64 = 7.0;
+/// 选中环的圆角半径。
+pub const RING_RADIUS: f64 = 24.0;
+/// 选中环的线宽。
+pub const RING_WIDTH: f64 = 2.0;
+/// 应用图标样式每行图标格下方的名字位高度：只有选中项在这里显示应用名，每行都留，面板大小不随选中项变化。
+pub const NAME_H: f64 = 20.0;
+/// 图标格之间的间距（逻辑单位）。
+pub const GAP: f64 = 6.0;
+/// 面板内边距（逻辑单位）。
+pub const PADDING: f64 = 28.0;
+/// 面板最大宽度占屏幕宽度的比例。
+pub const MAX_WIDTH_RATIO: f64 = 0.8;
+
+/// 一个图标格。
+#[derive(Clone, Debug, PartialEq)]
+pub struct Tile {
+    pub app: AppId,
+    pub app_name: String,
+    pub badge: Option<&'static str>,
+    /// 无窗口应用淡显。
+    pub dimmed: bool,
+    /// 窗口标题（标题列表样式每项显示）；无窗口应用为空。
+    pub title: String,
+    /// 可取缩略图时的窗口号；最小化、应用已隐藏、无窗口应用为 None。
+    pub window: Option<WindowKey>,
+    /// 窗口宽高比（宽 ÷ 高）；尺寸未知时为 `DEFAULT_ASPECT`。
+    pub aspect: f64,
+    /// 窗口在其他桌面上（按桌面归属，与角标优先级无关）。
+    pub other_desktop: bool,
+}
+
+/// 平台绘制浮层所需的全部内容。
+#[derive(Clone, Debug, PartialEq)]
+pub struct OverlayModel {
+    /// 当前会话的界面语言，用于平台绘制的行文字。
+    pub lang: Lang,
+    pub tiles: Vec<Tile>,
+    pub selected: usize,
+    pub columns: usize,
+    /// 面板顶部的标题行（应用图标与缩略图样式）：选中窗口的标题，窗口没有标题时为应用名，无窗口应用为“没有窗口”。
+    pub title: String,
+    pub hint: Option<&'static str>,
+    pub prompt: Option<String>,
+    /// 浮层所在屏幕的整块区域与缩放系数，面板居中于此。
+    pub screen: Rect,
+    pub scale: f64,
+    /// 本套的样式。
+    pub style: Style,
+    /// 缩略图与标题列表样式的排布，由控制器按导航与视口规则填写；应用图标样式为 None。
+    pub layout: Option<PanelLayout>,
+    /// 本次会话允许截取或挂缩略图（缩略图样式且已授权）；由控制器填写。
+    pub capture: bool,
+}
+
+/// 角标文字。
+pub fn badge_text(b: Badge, lang: Lang) -> &'static str {
+    match b {
+        Badge::Fullscreen => i18n::FULL_SCREEN.text(lang),
+        Badge::Minimized => i18n::MINIMIZED.text(lang),
+        Badge::Hidden => i18n::HIDDEN.text(lang),
+        Badge::OtherDesktop => i18n::OTHER_DESKTOP.text(lang),
+    }
+}
+
+/// 底部按键提示：Windows 不列 H，F 写作“最大化”。
+pub fn hint_text(windows: bool, lang: Lang) -> &'static str {
+    if windows {
+        i18n::WIN_HINT.text(lang)
+    } else {
+        i18n::MAC_HINT.text(lang)
+    }
+}
+
+/// 每行图标个数：min(项数, ⌊(屏宽逻辑值 × 0.8 − 2×PADDING + GAP) ÷ (TILE + GAP)⌋)，至少 1。
+pub fn columns(display: &Display, count: usize) -> usize {
+    let width = f64::from(display.frame.w) / display.scale;
+    let fit = ((width * MAX_WIDTH_RATIO - 2.0 * PADDING + GAP) / (TILE + GAP)).floor();
+    (fit.max(0.0) as usize).min(count).max(1)
+}
+
+/// 应用图标样式第 `row` 行图标格的顶边（逻辑单位，相对面板顶）：上内边距、标题行及其间距之下，每行为图标格加名字位，行间留 `GAP`。
+pub fn icons_row_y(row: usize) -> f64 {
+    PADDING + TITLE_H + TITLE_GAP + row as f64 * (TILE + NAME_H + GAP)
+}
+
+/// 应用图标样式的面板高：上内边距、标题行、`rows` 行图标格与名字位、下内边距；`footer` 为真时另加底部提示行。
+pub fn icons_height(rows: usize, footer: bool) -> f64 {
+    let tiles = rows as f64 * (TILE + NAME_H) + rows.saturating_sub(1) as f64 * GAP;
+    let footer = if footer { FOOTER_GAP + LINE_H } else { 0.0 };
+    PADDING + TITLE_H + TITLE_GAP + tiles + footer + PADDING
+}
+
+/// 应用图标样式的可见行：返回 (首个可见行, 画几行的位置)。屏幕放得下全部行时为 (0, 行数)；放不下时按页显示，
+/// 返回选中项所在页的首行与每页行数，面板不超出屏幕，顶部标题与底部一行可见。
+///
+/// 页与页不重叠，最后一页不满时后面的行位空着：每个可见项都只属于当前这一页，鼠标悬停到任何可见项都不会翻页，
+/// 指针下的格子不会换成别的项。每页行数只由屏幕高度决定，底部一行不论当前有没有都按有来算：
+/// 按键提示、Q 提示出现或消失时页不变。屏幕连一行都放不下时每页仍为一行（此时面板会超出屏幕）。
+pub fn icons_view(m: &OverlayModel) -> (usize, usize) {
+    let n = m.tiles.len().max(1);
+    let cols = m.columns.clamp(1, n);
+    let rows = n.div_ceil(cols);
+    let screen_h = f64::from(m.screen.h) / m.scale;
+    // 0 行且带底部一行时的面板高是图标行以外的固定高度；剩下的高度按“一行加行距”能放几行。
+    let fit = ((screen_h - icons_height(0, true) + GAP) / (TILE + NAME_H + GAP)).floor();
+    let page = if fit >= 1.0 { fit as usize } else { 1 };
+    if rows <= page {
+        return (0, rows);
+    }
+    ((m.selected / cols) / page * page, page)
+}
+
+/// 由会话算出浮层内容。`windows` 表示运行在 Windows 上（决定按键提示）。
+pub fn overlay_model(
+    s: &Session,
+    show_hints: bool,
+    windows: bool,
+    display: &Display,
+    style: Style,
+    lang: Lang,
+) -> OverlayModel {
+    let items = s.items();
+    let current = &items[s.selected()];
+    let title = if current.windowless {
+        i18n::NO_WINDOWS.text(lang).to_owned()
+    } else if current.title.is_empty() {
+        current.app_name.clone()
+    } else {
+        current.title.clone()
+    };
+    let prompt = s
+        .quit_prompt()
+        .and_then(|id| items.iter().find(|i| i.id == *id))
+        .map(|i| lang.quit_prompt(&i.app_name));
+    OverlayModel {
+        lang,
+        tiles: items
+            .iter()
+            .map(|i| Tile {
+                app: i.app.clone(),
+                app_name: i.app_name.clone(),
+                badge: i.badge.map(|b| badge_text(b, lang)),
+                dimmed: i.windowless,
+                title: i.title.clone(),
+                window: match i.id {
+                    ItemId::Window(k) if i.capturable => Some(k),
+                    _ => None,
+                },
+                aspect: match i.size {
+                    Some((w, h)) if w > 0 && h > 0 => f64::from(w) / f64::from(h),
+                    _ => DEFAULT_ASPECT,
+                },
+                other_desktop: i.other_desktop,
+            })
+            .collect(),
+        selected: s.selected(),
+        columns: columns(display, items.len()),
+        title,
+        hint: show_hints.then(|| hint_text(windows, lang)),
+        prompt,
+        screen: display.frame,
+        scale: display.scale,
+        style,
+        layout: None,
+        capture: false,
+    }
+}
+
+/// 浮层显示在哪块屏幕：按设置取光标所在屏、焦点窗口所在屏或主屏；
+/// 取不到时依次退回光标所在屏、主屏（frame 左上角为 (0,0)）、第 0 块。
+pub fn overlay_display(
+    pos: OverlayPosition,
+    cursor: Option<usize>,
+    focused: Option<usize>,
+    displays: &[Display],
+) -> usize {
+    let valid = |i: Option<usize>| i.filter(|i| *i < displays.len());
+    let primary = displays
+        .iter()
+        .position(|d| d.frame.x == 0 && d.frame.y == 0);
+    let target = match pos {
+        OverlayPosition::MouseScreen => cursor,
+        OverlayPosition::FocusedWindowScreen => focused,
+        OverlayPosition::PrimaryScreen => primary,
+    };
+    valid(target).or(valid(cursor)).or(primary).unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::switcher::model::{Item, ItemId};
+    use crate::switcher::session::{ActionKey, Input, NavKey};
+
+    fn display(x: i32, w: i32, scale: f64) -> Display {
+        let frame = Rect {
+            x,
+            y: 0,
+            w,
+            h: 1000,
+        };
+        Display {
+            id: x as u64,
+            frame,
+            work: frame,
+            scale,
+        }
+    }
+
+    fn item(
+        id: ItemId,
+        app_name: &str,
+        title: &str,
+        badge: Option<Badge>,
+        windowless: bool,
+    ) -> Item {
+        Item {
+            id,
+            app: app_name.to_lowercase(),
+            app_name: app_name.into(),
+            icon_path: String::new(),
+            title: title.into(),
+            badge,
+            windowless,
+            size: (!windowless).then_some((1600, 1000)),
+            capturable: !windowless,
+            other_desktop: false,
+        }
+    }
+
+    #[test]
+    fn tile_fields_from_items() {
+        let mut min = item(
+            ItemId::Window(2),
+            "Notes",
+            "笔记",
+            Some(Badge::Minimized),
+            false,
+        );
+        min.capturable = false;
+        let mut other = item(
+            ItemId::Window(3),
+            "Zed",
+            "z",
+            Some(Badge::Fullscreen),
+            false,
+        );
+        other.other_desktop = true;
+        let mut unknown = item(ItemId::Window(4), "Term", "t", None, false);
+        unknown.size = Some((0, 0));
+        let items = vec![
+            item(ItemId::Window(1), "Safari", "首页", None, false),
+            min,
+            other,
+            item(ItemId::App(9), "Music", "", None, true),
+            unknown,
+        ];
+        let s = Session::open(items, false, false, 3).unwrap();
+        let m = overlay_model(
+            &s,
+            false,
+            false,
+            &display(0, 1800, 1.0),
+            Style::Thumbnails,
+            Lang::Zh,
+        );
+        assert_eq!(m.style, Style::Thumbnails);
+        assert_eq!((m.layout.clone(), m.capture), (None, false));
+        let t = &m.tiles;
+        assert_eq!(
+            (t[0].window, t[0].aspect, t[0].title.as_str()),
+            (Some(1), 1.6, "首页")
+        );
+        assert_eq!(t[1].window, None);
+        // 角标为“全屏”时，其他桌面标志仍按桌面归属给出。
+        assert!(t[2].other_desktop && t[2].window == Some(3));
+        assert_eq!(
+            (t[3].window, t[3].aspect, t[3].title.as_str()),
+            (None, DEFAULT_ASPECT, "")
+        );
+        assert_eq!(t[4].aspect, DEFAULT_ASPECT);
+    }
+
+    #[test]
+    fn texts_match_spec() {
+        assert_eq!(badge_text(Badge::Fullscreen, Lang::Zh), "全屏");
+        assert_eq!(badge_text(Badge::Minimized, Lang::Zh), "最小化");
+        assert_eq!(badge_text(Badge::Hidden, Lang::Zh), "已隐藏");
+        assert_eq!(badge_text(Badge::OtherDesktop, Lang::Zh), "其他桌面");
+        assert_eq!(
+            hint_text(false, Lang::Zh),
+            "W 关闭  M 最小化  F 全屏  Q 退出  H 隐藏"
+        );
+        assert_eq!(
+            hint_text(true, Lang::Zh),
+            "W 关闭  M 最小化  F 最大化  Q 退出"
+        );
+    }
+
+    #[test]
+    fn model_for_window_and_windowless() {
+        let items = vec![
+            item(ItemId::Window(1), "Safari", "首页", None, false),
+            item(
+                ItemId::Window(2),
+                "Notes",
+                "",
+                Some(Badge::Minimized),
+                false,
+            ),
+            item(ItemId::App(9), "Music", "", None, true),
+        ];
+        let d = display(0, 1800, 1.0);
+        let mut s = Session::open(items, false, false, 3).unwrap();
+        let m = overlay_model(&s, false, false, &d, Style::Icons, Lang::Zh);
+        assert_eq!(m.tiles.len(), 3);
+        assert_eq!(m.tiles[1].badge, Some("最小化"));
+        assert!(m.tiles[2].dimmed && !m.tiles[0].dimmed);
+        assert_eq!((m.selected, m.columns), (1, 3));
+        // 窗口没有标题时，顶部标题行用应用名。
+        assert_eq!(m.title, "Notes");
+        assert_eq!(
+            (m.screen, m.scale, m.hint, m.prompt.clone()),
+            (d.frame, 1.0, None, None)
+        );
+        s.input(Input::Key {
+            key: NavKey::Next,
+            repeat: false,
+            now_ms: 0,
+        });
+        let m = overlay_model(&s, false, false, &d, Style::Icons, Lang::Zh);
+        // 无窗口应用：顶部标题行显示“没有窗口”，应用名由平台画在选中项下方。
+        assert_eq!(m.title, "没有窗口");
+        s.input(Input::Key {
+            key: NavKey::Next,
+            repeat: false,
+            now_ms: 0,
+        });
+        let m = overlay_model(&s, false, false, &d, Style::Icons, Lang::Zh);
+        assert_eq!(m.title, "首页");
+    }
+
+    /// 英文模型保留应用原名，并按平台生成完整提示。
+    #[test]
+    fn overlay_text_in_english() {
+        use crate::i18n::Lang;
+        let mut session = Session::open(
+            vec![item(ItemId::App(9), "Notes", "", Some(Badge::Hidden), true)],
+            false,
+            false,
+            9,
+        )
+        .unwrap();
+        let d = display(0, 1800, 1.0);
+        let m = overlay_model(&session, true, false, &d, Style::Icons, Lang::En);
+        assert_eq!(m.title, "No windows");
+        assert_eq!(
+            m.hint,
+            Some("W Close  M Minimize  F Full Screen  Q Quit  H Hide")
+        );
+        assert_eq!(
+            hint_text(true, Lang::En),
+            "W Close  M Minimize  F Maximize  Q Quit"
+        );
+        for (badge, label) in [
+            (Badge::Fullscreen, "Full Screen"),
+            (Badge::Minimized, "Minimized"),
+            (Badge::Hidden, "Hidden"),
+            (Badge::OtherDesktop, "Other Desktop"),
+        ] {
+            assert_eq!(badge_text(badge, Lang::En), label);
+        }
+        assert_eq!(m.tiles[0].badge, Some("Hidden"));
+        session.input(Input::Key {
+            key: NavKey::Action(ActionKey::Quit),
+            repeat: false,
+            now_ms: 0,
+        });
+        assert_eq!(
+            overlay_model(&session, true, false, &d, Style::Icons, Lang::En)
+                .prompt
+                .as_deref(),
+            Some("Press Q again to quit “Notes”")
+        );
+    }
+
+    #[test]
+    fn hints_and_prompt() {
+        let items = vec![
+            item(ItemId::Window(1), "Notes", "a", None, false),
+            item(ItemId::Window(2), "Safari", "b", None, false),
+        ];
+        let d = display(0, 1800, 1.0);
+        let mut s = Session::open(items, false, false, 9).unwrap();
+        assert_eq!(
+            overlay_model(&s, true, true, &d, Style::Icons, Lang::Zh).hint,
+            Some(hint_text(true, Lang::Zh))
+        );
+        s.input(Input::Key {
+            key: NavKey::Action(ActionKey::Quit),
+            repeat: false,
+            now_ms: 0,
+        });
+        assert_eq!(
+            overlay_model(&s, true, false, &d, Style::Icons, Lang::Zh)
+                .prompt
+                .as_deref(),
+            Some("再按 Q 退出「Safari」")
+        );
+    }
+
+    #[test]
+    fn icons_geometry() {
+        // 上内边距 28 + 标题行 22 + 间距 12 = 62；每行 = 图标格 170 + 名字位 20，行距 6。
+        assert_eq!(icons_row_y(0), 62.0);
+        assert_eq!(icons_row_y(1), 258.0);
+        assert_eq!(icons_height(1, false), 280.0);
+        // 用户主屏 17 个应用排 2 行、带提示行：486 → 506。
+        assert_eq!(icons_height(2, true), 506.0);
+    }
+
+    /// 应用图标样式、`n` 项、屏幕 w×h（缩放 1）、选中第 `selected` 项的模型；`hints` 为真时带底部提示行。
+    fn icons_model(n: u64, w: i32, h: i32, selected: usize, hints: bool) -> OverlayModel {
+        let frame = Rect { x: 0, y: 0, w, h };
+        let d = Display {
+            id: 1,
+            frame,
+            work: frame,
+            scale: 1.0,
+        };
+        let items = (1..=n)
+            .map(|k| item(ItemId::Window(k), "App", "t", None, false))
+            .collect();
+        let s = Session::open(items, false, false, 3).unwrap();
+        let mut m = overlay_model(&s, hints, false, &d, Style::Icons, Lang::Zh);
+        m.selected = selected;
+        m
+    }
+
+    #[test]
+    fn icons_view_fits_screen() {
+        // 放得下时显示全部行：2560×1440 每行 11 个，17 项排 2 行。
+        assert_eq!(icons_view(&icons_model(17, 2560, 1440, 16, true)), (0, 2));
+        // 1366×768 每行 5 个：15 项排 3 行，面板高 702，放得下。
+        assert_eq!(icons_view(&icons_model(15, 1366, 768, 14, true)), (0, 3));
+    }
+
+    #[test]
+    fn icons_view_pages_when_rows_overflow() {
+        // 1366×768、16 项排 4 行：面板高 898 超出屏高，每页 3 行（702）。
+        // 选中项在前 3 行时显示第 0–2 行；在第 3 行时翻到第 2 页，从第 3 行起（页与页不重叠，末页后两行空着）。
+        assert_eq!(icons_view(&icons_model(16, 1366, 768, 0, true)), (0, 3));
+        assert_eq!(icons_view(&icons_model(16, 1366, 768, 14, true)), (0, 3));
+        assert_eq!(icons_view(&icons_model(16, 1366, 768, 15, true)), (3, 3));
+        // 没有底部一行时每页行数不变。
+        assert_eq!(icons_view(&icons_model(16, 1366, 768, 15, false)), (3, 3));
+        // 30 项排 6 行：每页 3 行，选中第 3–5 行时显示第 3–5 行。
+        assert_eq!(icons_view(&icons_model(30, 1366, 768, 15, true)), (3, 3));
+        assert_eq!(icons_view(&icons_model(30, 1366, 768, 29, true)), (3, 3));
+        // 屏幕连一行都放不下时仍显示选中项所在的一行。
+        assert_eq!(icons_view(&icons_model(12, 1366, 200, 7, true)), (1, 1));
+    }
+
+    #[test]
+    fn icons_view_stable_under_hover_and_prompt() {
+        // 鼠标只能悬停到可见项：选中项始终可见；悬停任何一个可见项后可见行不变（否则指针下的格子会换成别的项，
+        // 原地点击切到错误的窗口）；按键提示、Q 提示出现或消失也不改变可见行。
+        let screens = [
+            (16u64, 1366, 768),
+            (30, 1366, 768),
+            (11, 1020, 692),
+            (25, 1440, 900),
+            (12, 1366, 200),
+        ];
+        for (n, w, h) in screens {
+            for selected in 0..n as usize {
+                let m = icons_model(n, w, h, selected, true);
+                let view = icons_view(&m);
+                let rows = view.0..view.0 + view.1;
+                assert!(
+                    rows.contains(&(selected / m.columns)),
+                    "{n} {w}x{h} {selected}"
+                );
+                for j in (0..n as usize).filter(|j| rows.contains(&(j / m.columns))) {
+                    let mut hovered = m.clone();
+                    hovered.selected = j;
+                    assert_eq!(icons_view(&hovered), view, "{n} {w}x{h} {selected}→{j}");
+                }
+                let mut bare = m.clone();
+                bare.hint = None;
+                assert_eq!(icons_view(&bare), view, "无提示 {n} {w}x{h} {selected}");
+                bare.prompt = Some("再按 Q 退出「App」".into());
+                assert_eq!(icons_view(&bare), view, "Q 提示 {n} {w}x{h} {selected}");
+            }
+        }
+    }
+
+    #[test]
+    fn columns_by_screen_width() {
+        // 格子 170、间距 6、内边距 28：(1440 − 56 + 6) ÷ 176 = 7.9。
+        assert_eq!(columns(&display(0, 1800, 1.0), 40), 7);
+        assert_eq!(columns(&display(0, 1800, 1.0), 3), 3);
+        // 2560 物理像素、1.5 倍：逻辑宽 1706.7 → (1365.3 − 56 + 6) ÷ 176 = 7.5。
+        assert_eq!(columns(&display(0, 2560, 1.5), 40), 7);
+        assert_eq!(columns(&display(0, 2560, 1.0), 40), 11);
+        assert_eq!(columns(&display(0, 100, 1.0), 5), 1);
+    }
+
+    #[test]
+    fn overlay_display_choice() {
+        let ds = [
+            display(-1920, 1920, 1.0),
+            display(0, 1800, 1.0),
+            display(1800, 1600, 1.0),
+        ];
+        assert_eq!(
+            overlay_display(OverlayPosition::MouseScreen, Some(2), Some(0), &ds),
+            2
+        );
+        assert_eq!(
+            overlay_display(OverlayPosition::FocusedWindowScreen, Some(2), Some(0), &ds),
+            0
+        );
+        assert_eq!(
+            overlay_display(OverlayPosition::PrimaryScreen, Some(2), Some(0), &ds),
+            1
+        );
+        // 取不到目标屏：退回光标所在屏，再退回主屏，最后第 0 块。
+        assert_eq!(
+            overlay_display(OverlayPosition::FocusedWindowScreen, Some(2), None, &ds),
+            2
+        );
+        assert_eq!(
+            overlay_display(OverlayPosition::MouseScreen, None, None, &ds),
+            1
+        );
+        assert_eq!(
+            overlay_display(OverlayPosition::MouseScreen, Some(7), None, &ds),
+            1
+        );
+        let no_primary = [display(100, 1000, 1.0), display(1100, 1000, 1.0)];
+        assert_eq!(
+            overlay_display(OverlayPosition::PrimaryScreen, None, None, &no_primary),
+            0
+        );
+    }
+}

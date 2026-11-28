@@ -1,0 +1,380 @@
+// 设置界面的公共小部件：导航项、分组标题、分组卡片与设置行。间距按 4/8pt 网格：行高约 44px，卡片内边距 16px，小节间距约 24px。
+import { Palette } from "std-widgets.slint";
+
+export global Theme {
+    out property <bool> dark: Palette.color-scheme == ColorScheme.dark;
+    // 运行在 macOS 上：弹出菜单、导航选中态等按平台习惯取不同外观。
+    out property <bool> mac: Platform.os == OperatingSystemType.macos;
+    out property <color> accent: #2F7CF6;
+    out property <color> danger: root.dark ? #FF453A : #D93025;
+    out property <color> success: root.dark ? #30D158 : #34A853;
+    out property <color> warning: root.dark ? #FF9F0A : #E8890C;
+    out property <length> radius: 10px;
+    // 侧栏与内容区底色：侧栏略深，内容区浅灰，卡片在其上为白色（深色模式下卡片比内容区略亮）。
+    out property <color> sidebar: root.dark ? #2A2A2C : #E9E9EB;
+    out property <color> content: root.dark ? #1F1F21 : #F3F3F4;
+    out property <brush> card: root.dark ? #2C2C2E : #FFFFFF;
+    // 浅色卡片用淡投影与底色区分，深色卡片改用细描边。
+    out property <color> card-shadow: root.dark ? transparent : #0000000F;
+    out property <color> card-border: root.dark ? #FFFFFF14 : transparent;
+    // 卡片内行与行之间的分隔线。
+    out property <brush> divider: root.dark ? #ffffff17 : #0000000f;
+    // 键帽底色；未选中的套标签底色（比内容区略深）与其悬停色；弹层遮罩。
+    out property <color> keycap: root.dark ? #3A3A3C : #FFFFFF;
+    out property <brush> tab-recess: root.dark ? #161618 : Palette.foreground.with-alpha(0.05);
+    out property <brush> tab-recess-hover: root.dark ? #2A2A2C : Palette.foreground.with-alpha(0.09);
+    out property <color> scrim: #00000060;
+    // 切换器各套标签顶边的色标，按套序号循环。
+    out property <[color]> set-colors: [#2F7CF6, #2FA36B, #E8890C, #14A3B8, #D93025, #8E8E93];
+}
+
+// 左侧导航的一项：图标 + 名称 + 右侧计数。选中时 macOS 为浮起的卡片色胶囊，Windows 为浅底加左侧强调条；
+// `focused` 为真（侧栏有键盘焦点）时在选中项外画焦点环。
+export component NavItem inherits Rectangle {
+    in property <string> title;
+    in property <image> icon;
+    in property <bool> active;
+    in property <string> count;
+    in property <bool> mac: true;
+    in property <bool> focused;
+    callback clicked;
+    height: 32px;
+    border-radius: 7px;
+    accessible-role: tab;
+    accessible-label: root.title;
+    accessible-item-selected: root.active;
+    accessible-action-default => { root.clicked(); }
+    background: root.active ? (root.mac ? Theme.card : Palette.foreground.with-alpha(0.06)) : touch.has-hover ? Palette.foreground.with-alpha(0.05) : transparent;
+    drop-shadow-blur: root.active && root.mac && !Theme.dark ? 2px : 0px;
+    drop-shadow-offset-y: root.active && root.mac && !Theme.dark ? 1px : 0px;
+    drop-shadow-color: #0000001A;
+    border-width: root.active && root.focused ? 2px : 0px;
+    border-color: Theme.accent.with-alpha(0.5);
+    if root.active && !root.mac: Rectangle {
+        x: 0px;
+        y: (parent.height - self.height) / 2;
+        width: 3px;
+        height: 16px;
+        border-radius: 1.5px;
+        background: Theme.accent;
+    }
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 10px;
+        VerticalLayout {
+            alignment: center;
+            Image {
+                source: root.icon;
+                width: 16px;
+                height: 16px;
+                colorize: root.active ? Theme.accent : Palette.foreground.with-alpha(0.7);
+            }
+        }
+        Text {
+            text: root.title;
+            accessible-role: none;
+            font-size: 14px;
+            font-weight: root.active ? 600 : 400;
+            color: Palette.foreground;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            overflow: elide;
+        }
+        if root.count != "": Text {
+            text: root.count;
+            accessible-role: none;
+            font-size: 11px;
+            color: Palette.foreground.with-alpha(0.5);
+            vertical-alignment: center;
+        }
+    }
+    touch := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+// 导航分组的小标题。
+export component NavGroup inherits Text {
+    font-size: 11px;
+    color: Palette.foreground.with-alpha(0.5);
+    height: 28px;
+    vertical-alignment: bottom;
+}
+
+// 页面标题与副标题。
+export component PageHead inherits VerticalLayout {
+    in property <string> title;
+    in property <string> subtitle;
+    spacing: 4px;
+    padding-bottom: 8px;
+    Text { text: root.title; font-size: 24px; font-weight: 700; }
+    if root.subtitle != "": Text { text: root.subtitle; font-size: 13px; color: Palette.foreground.with-alpha(0.6); }
+}
+
+// 一组设置的小节标题（与上一组之间留约 24px）。
+export component SectionTitle inherits Text {
+    font-size: 13px;
+    font-weight: 600;
+    color: Palette.foreground.with-alpha(0.75);
+    height: 36px;
+    vertical-alignment: bottom;
+}
+
+// 分组卡片：同一小节的设置项放在一张圆角卡片里；行与行之间的分隔线由各行自己画（首行不画）。
+export component Group inherits Rectangle {
+    border-radius: Theme.radius;
+    background: Theme.card;
+    border-width: 1px;
+    border-color: Theme.card-border;
+    drop-shadow-blur: 2px;
+    drop-shadow-offset-y: 1px;
+    drop-shadow-color: Theme.card-shadow;
+    VerticalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        @children
+    }
+}
+
+// 卡片内的行间分隔线。
+export component Divider inherits Rectangle {
+    height: 1px;
+    background: Theme.divider;
+}
+
+// 一行设置：左侧名称与说明（占满剩余宽度），右侧控件（子元素）靠右对齐。放在卡片里时，除首行（`first`）外在上方画分隔线。
+export component SettingRow inherits VerticalLayout {
+    in property <string> label;
+    // 标签左侧的小图（布局动作示意，自带固定双色）；为空图时不占位。
+    in property <image> icon;
+    in property <string> note;
+    in property <color> note-color: Palette.foreground.with-alpha(0.6);
+    in property <bool> first;
+    if !root.first: Divider { }
+    HorizontalLayout {
+        padding-top: 10px;
+        padding-bottom: 10px;
+        spacing: 16px;
+        // 窄窗口下说明会换行，行高须包含说明和上下内边距。
+        min-height: max(44px, description.preferred-height + 20px);
+        if root.icon.width > 0: VerticalLayout {
+            alignment: center;
+            Image {
+                source: root.icon;
+                width: 28px;
+                height: 20px;
+            }
+        }
+        description := VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+            // 标签很长（如用户起的自定义尺寸名称）时换行显示完整，不撑宽整行。overflow 用 elide：
+            // 按单词换行时 Slint 会把最长的单词当作最小宽度，一长串没有空格的字母会撑宽整行；
+            // 设为 elide 后不再有这个下限，超长的单词在任意位置断行。
+            Text { text: root.label; font-size: 14px; wrap: word-wrap; overflow: elide; }
+            if root.note != "": Text {
+                text: root.note;
+                font-size: 12px;
+                color: root.note-color;
+                wrap: word-wrap;
+            }
+        }
+        @children
+    }
+}
+
+// 一组修饰键的四个切换按钮（鼠标拖动设置）：选中的用强调色。点击只发出 toggled，选中状态由外部按配置刷新，
+// 不合法的改动被拒后按钮自然恢复原状。
+export component ModsField inherits HorizontalLayout {
+    in property <[string]> labels;
+    in property <[bool]> on;
+    in property <bool> enabled: true;
+    callback toggled(int);
+    spacing: 6px;
+    alignment: end;
+    // 相连的分段控件：四个按钮共用一个圆角外框，按钮之间画细分隔线。
+    Rectangle {
+        height: 26px;
+        width: 48px * root.labels.length;
+        border-radius: 6px;
+        border-width: 1px;
+        border-color: Palette.border;
+        background: Theme.card;
+        clip: true;
+        opacity: root.enabled ? 1 : 0.5;
+        HorizontalLayout {
+            spacing: 0px;
+            for label[i] in root.labels: Rectangle {
+                width: 48px;
+                background: root.on[i] ? Theme.accent : transparent;
+                if i > 0: Rectangle {
+                    x: 0px;
+                    width: 1px;
+                    background: Palette.border;
+                }
+                Text {
+                    text: label;
+                    font-size: 13px;
+                    color: root.on[i] ? #ffffff : Palette.foreground;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                TouchArea {
+                    enabled: root.enabled;
+                    mouse-cursor: pointer;
+                    clicked => { root.toggled(i); }
+                }
+            }
+        }
+    }
+}
+
+// 圆形警示图标：底色取 `tint`，中间用路径画感叹号（不用字符，避免字体回退）。
+export component AlertIcon inherits Rectangle {
+    in property <color> tint: Theme.danger;
+    in property <length> size: 18px;
+    width: root.size;
+    height: root.size;
+    border-radius: root.size / 2;
+    background: root.tint;
+    Path {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: root.size * 0.5;
+        height: root.size * 0.5;
+        viewbox-width: 10;
+        viewbox-height: 10;
+        stroke: #FFFFFF;
+        stroke-width: 1.6px;
+        commands: "M 5 1.5 L 5 6 M 5 8.3 L 5 8.6";
+    }
+}
+
+// 出错时浮在内容区底部的提示条：危险色图标、原因文字和关闭按钮；保留到下次操作或用户关闭。
+export component ErrorBar inherits Rectangle {
+    in property <string> text;
+    callback dismissed();
+    preferred-height: inner.preferred-height;
+    border-radius: Theme.radius;
+    background: Theme.card;
+    border-width: 1px;
+    border-color: Theme.danger.with-alpha(0.45);
+    drop-shadow-blur: 14px;
+    drop-shadow-offset-y: 3px;
+    drop-shadow-color: #00000030;
+    inner := HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 10px;
+        padding-top: 10px;
+        padding-bottom: 10px;
+        spacing: 10px;
+        VerticalLayout {
+            alignment: center;
+            AlertIcon { tint: Theme.danger; }
+        }
+        Text {
+            text: root.text;
+            wrap: word-wrap;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+        }
+        close := Rectangle {
+            width: 24px;
+            height: 24px;
+            border-radius: 12px;
+            accessible-role: button;
+            accessible-label: @tr("关闭提示");
+            accessible-action-default => { root.dismissed(); }
+            background: close-touch.has-hover ? Palette.foreground.with-alpha(0.08) : transparent;
+            Path {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                width: 10px;
+                height: 10px;
+                viewbox-width: 10;
+                viewbox-height: 10;
+                stroke: Palette.foreground.with-alpha(0.6);
+                stroke-width: 1.4px;
+                commands: "M 1 1 L 9 9 M 9 1 L 1 9";
+            }
+            close-touch := TouchArea { clicked => { root.dismissed(); } }
+        }
+    }
+}
+
+// 状态标记：圆点加文字的胶囊，`ok` 为真用成功色，否则用警示色；可访问名称为文字本身。
+export component StatusBadge inherits Rectangle {
+    in property <bool> ok;
+    in property <string> text;
+    height: 22px;
+    width: badge.preferred-width;
+    border-radius: 11px;
+    background: (root.ok ? Theme.success : Theme.warning).with-alpha(0.14);
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.text;
+    badge := HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 10px;
+        spacing: 5px;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 7px;
+                height: 7px;
+                border-radius: 3.5px;
+                background: root.ok ? Theme.success : Theme.warning;
+            }
+        }
+        Text {
+            text: root.text;
+            font-size: 12px;
+            color: root.ok ? Theme.success : Theme.warning;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+}
+
+// 无边框的文字按钮：行尾的编辑、删除等次要操作；`tint` 取强调色或危险色。可用 Tab 聚焦，空格或回车触发。
+export component TextButton inherits FocusScope {
+    in property <string> text;
+    in property <color> tint: Theme.accent;
+    callback clicked;
+    width: label.preferred-width + 12px;
+    height: 24px;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-enabled: root.enabled;
+    accessible-action-default => {
+        if (root.enabled) { root.clicked(); }
+    }
+    key-pressed(event) => {
+        if (event.text == " " || event.text == Key.Return) {
+            root.clicked();
+            return accept;
+        }
+        reject
+    }
+    Rectangle {
+        border-radius: 6px;
+        border-width: root.has-focus ? 2px : 0px;
+        border-color: root.tint.with-alpha(0.6);
+        background: touch.has-hover && root.enabled ? root.tint.with-alpha(0.1) : transparent;
+        opacity: root.enabled ? 1 : 0.5;
+        label := Text {
+            text: root.text;
+            color: root.tint;
+            font-size: 13px;
+            accessible-role: none;
+        }
+        touch := TouchArea {
+            enabled: root.enabled;
+            clicked => {
+                root.focus();
+                root.clicked();
+            }
+        }
+    }
+}

@@ -1,0 +1,607 @@
+// TabTile 设置窗口：左侧固定导航（偏好 / 窗口管理 / 配置文件三组），右侧页面；出错时内容区底部浮出提示条。
+// 页面编号：0 通用、1 权限、2 关于、3 布局快捷键、4 自定义尺寸、5 切换器、6 例外应用、7 配置导入与导出、8 引导（不列入侧栏）。
+import { Button, ScrollView, Palette } from "std-widgets.slint";
+import { NavItem, NavGroup, PageHead, Theme, ErrorBar, AlertIcon } from "widgets.slint";
+import { WelcomePage } from "welcome.slint";
+import { GeneralPage } from "general.slint";
+import { PermissionsPage } from "permissions.slint";
+import { AboutPage } from "about.slint";
+import { ShortcutRow } from "shortcut_field.slint";
+import { BindingsPage } from "bindings.slint";
+import { CustomPage, CustomDialog, CustomFormData } from "custom.slint";
+import { SwitcherPage, FieldRow, SetTabData } from "switcher.slint";
+import { AppPicker, AppRow } from "app_picker.slint";
+import { ExceptionsPage } from "exceptions.slint";
+import { DisplaysPage, DisplayBox, DisplayRow } from "displays.slint";
+import { TransferPage, ImportDialog } from "transfer.slint";
+
+export { ShortcutRow, CustomFormData, FieldRow, AppRow, SetTabData }
+
+// 退出确认（窗口内的浮层）：点侧栏“退出 TabTile”后先问一次，避免误点。回车确认、Esc 取消。
+component QuitDialog inherits Rectangle {
+    callback confirm();
+    callback cancel();
+    background: Theme.scrim;
+    TouchArea { }
+    // 键盘焦点放在包住卡片的按键处理元素里：Esc 取消、回车退出，焦点在按钮上时也一样。
+    keys := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.cancel();
+                return accept;
+            }
+            if (event.text == Key.Return) {
+                root.confirm();
+                return accept;
+            }
+            reject
+        }
+        Rectangle {
+            width: 400px;
+            height: box.preferred-height;
+            border-radius: 12px;
+            background: Theme.card;
+            drop-shadow-blur: 24px;
+            drop-shadow-color: #00000040;
+            box := VerticalLayout {
+                padding: 24px;
+                spacing: 8px;
+                Text { text: @tr("退出 TabTile？"); font-size: 17px; font-weight: 600; }
+                Text {
+                    text: @tr("退出后窗口布局快捷键、切换器、鼠标拖动和悬停聚焦都会停止，直到再次打开 TabTile。");
+                    font-size: 13px;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 8px;
+                    padding-top: 8px;
+                    Button { text: @tr("取消"); clicked => { root.cancel(); } }
+                    Button { text: @tr("退出"); primary: true; clicked => { root.confirm(); } }
+                }
+            }
+        }
+    }
+    init => { keys.focus(); }
+}
+
+export component AppWindow inherits Window {
+    title: @tr("TabTile 设置");
+    preferred-width: 920px;
+    preferred-height: 680px;
+    min-width: 760px;
+    min-height: 520px;
+
+    in property <bool> mac;
+    // macOS 标题栏透明、内容延伸到顶部（由 Rust 设置窗口属性）：侧栏与内容区顶部让出红黄绿按钮所在的标题栏高度。
+    in property <bool> unified-titlebar;
+    in-out property <int> page: 6;
+    // 页面切换后：各页共用右侧滚动区，新页面从页首显示；并通知 Rust 按当前页同步各屏的编号角标（进入、离开显示器页）。
+    callback page-changed(int);
+    changed page => {
+        root.content-scroll = 0;
+        root.page-changed(self.page);
+    }
+    // 收到第一份状态之前不显示可编辑控件。
+    in property <bool> ready;
+    // 非空时整窗显示这段文字（连不上、版本不一致），只能关闭。
+    in property <string> fatal;
+    in property <string> status: @tr("修改即时生效");
+    in property <bool> status-error;
+    in property <string> banner;
+    in property <bool> banner-permissions;
+    // 录制、预设或导入等待确认期间禁用修改控件。
+    in property <bool> waiting;
+    // 背景页面可以操作：没有等待确认的请求，也没有打开的弹层（弹层只拦截指针，键盘焦点仍能到背景控件）。
+    property <bool> editable: !root.waiting && !root.modal;
+    // 有弹层打开：背后的页面与侧栏都不可用，Tab 焦点只在弹层内循环。
+    property <bool> modal: root.custom-dialog || root.picker-open || root.import-open || root.quit-open;
+
+    in-out property <bool> login-on;
+    in property <string> login-note;
+    in-out property <bool> menu-icon;
+    in-out property <int> language;
+    callback language-changed(int);
+    in-out property <int> repeat-mode;
+    in-out property <string> gap-text;
+    in-out property <bool> gap-outer;
+    in property <bool> accessibility-granted;
+    in property <string> accessibility-status;
+    in property <string> capture-status;
+    in property <string> version;
+    in property <string> releases-url;
+    in property <string> repo-url;
+    in-out property <bool> update-check;
+    in property <string> update-status;
+    in property <string> update-page;
+    in property <[ShortcutRow]> binding-rows;
+    // 布局动作的全部类别（布局快捷键页的类别索引）。
+    in property <[string]> binding-categories;
+    // 每个类别的动作数，与 binding-categories 一一对应。
+    in property <[int]> binding-category-counts;
+    // 右侧内容滚动区的内容位置（向下滚动为负）。
+    in-out property <length> content-scroll <=> scroller.content-y;
+    in-out property <string> bindings-query;
+    in property <[ShortcutRow]> custom-rows;
+    // 侧栏“显示器”旁的数字：显示器页上已录快捷键的行数（含下一块、上一块；0 时不显示），与其他导航项一样是配置数量。
+    in property <int> display-count;
+    // 显示器页：示意图的方框与归一化宽高（最长边为 1），以及“移到第 N 块显示器”的各行。
+    in property <[DisplayBox]> display-boxes;
+    in property <float> display-extent-w: 1;
+    in property <float> display-extent-h: 1;
+    in property <[DisplayRow]> display-rows;
+    // 显示器页顶部“移到下一块/上一块显示器”两行。
+    in property <[DisplayRow]> display-adjacent-rows;
+    // 参数为相邻组行号：0 下一块、1 上一块。
+    callback display-adjacent-record(int);
+    callback display-adjacent-clear(int);
+    // 参数为行号（显示器序号减 1）。
+    callback display-record(int);
+    callback display-clear(int);
+    // 自定义尺寸页快速导航：各行名称，与各行在列表中的纵坐标（由 Rust 按行数给出同长的数组，页面填写）。
+    in property <[string]> custom-titles;
+    in-out property <[length]> custom-offsets;
+    // 自定义尺寸编辑框：打开时显示；`custom-adding` 区分新增与编辑。
+    in property <bool> custom-dialog;
+    in property <bool> custom-adding;
+    in property <CustomFormData> custom-form;
+    in property <string> custom-error;
+    in property <string> custom-width-hint;
+    in property <bool> custom-width-hint-error;
+    in property <string> custom-height-hint;
+    in property <bool> custom-height-hint-error;
+    in property <bool> custom-preview-shown;
+    in property <float> custom-preview-x;
+    in property <float> custom-preview-y;
+    in property <float> custom-preview-w;
+    in property <float> custom-preview-h;
+    in property <bool> custom-keep-w;
+    in property <bool> custom-keep-h;
+    in property <float> custom-screen-ratio: 1.6;
+    in property <string> custom-preview-note;
+    in property <string> custom-layout-hint;
+    // 样式卡示例里的三个系统自带应用（左、中、右）：图标在启动后由后台读取，未读到的为空图。
+    in property <[image]> sample-icons;
+    in property <[string]> sample-names;
+    in property <[string]> sample-titles;
+    in property <[SetTabData]> switcher-tabs;
+    // 当前套组合键逐个键帽的文字。
+    in property <[string]> switcher-keys;
+    // 常驻进程已暂停（侧栏状态行显示“已暂停”）。
+    in property <bool> paused;
+    // 布局快捷键页 38 个动作（不含显示器类）中已设置快捷键的个数（侧栏计数）。
+    in property <int> layout-bound;
+    // 屏幕录制已授权（权限页状态标记）。
+    in property <bool> capture-granted;
+    in-out property <int> switcher-current;
+    in property <string> switcher-key;
+    in property <string> switcher-note;
+    in property <bool> switcher-recording;
+    in property <bool> switcher-adding;
+    in property <string> switcher-add-note;
+    in-out property <int> switcher-style;
+    in property <[FieldRow]> switcher-fields;
+    in-out property <bool> switcher-hints;
+    in-out property <int> switcher-position;
+    in-out property <string> switcher-delay-text;
+    in property <[AppRow]> exception-rows;
+    in property <[AppRow]> ignored-rows;
+    in property <[AppRow]> hover-ignored-rows;
+    // 运行中的应用列表对话框。
+    in property <bool> picker-open;
+    in property <bool> picker-loading;
+    in property <[AppRow]> picker-apps;
+    in property <string> config-path;
+    // 导入预览对话框。
+    in property <bool> import-open;
+    in property <[string]> import-lines;
+    in property <[string]> import-warnings;
+
+    callback login-toggled(bool);
+    callback menu-icon-toggled(bool);
+    callback update-check-toggled(bool);
+    callback repeat-mode-changed(int);
+    callback gap-edited(string);
+    callback gap-outer-toggled(bool);
+    in-out property <bool> drag-enabled;
+    in property <[bool]> drag-move;
+    in property <[bool]> drag-resize;
+    in property <string> drag-move-hint;
+    in property <string> drag-resize-hint;
+    in property <string> drag-error;
+    callback drag-enabled-toggled(bool);
+    callback drag-mod-toggled(int, int);
+    in-out property <bool> hover-enabled;
+    in-out property <bool> hover-stop;
+    in-out property <bool> hover-multi;
+    in-out property <bool> hover-change;
+    in-out property <bool> hover-space;
+    in-out property <int> hover-delay;
+    in-out property <int> hover-key;
+    callback hover-toggled(int, bool);
+    callback hover-delay-changed(int);
+    callback hover-key-changed(int);
+    callback open-permission(int);
+    callback open-link(string);
+    callback quit();
+    callback bindings-query-edited(string);
+    callback binding-record(int);
+    callback binding-clear(int);
+    callback custom-add();
+    callback custom-edit(int);
+    callback custom-delete(int);
+    callback custom-record(int);
+    callback custom-clear(int);
+    callback custom-save(CustomFormData);
+    callback custom-cancel();
+    callback custom-edited(CustomFormData);
+    callback switcher-select(int);
+    callback switcher-add();
+    callback switcher-delete();
+    callback switcher-record();
+    callback switcher-style-changed(int);
+    callback switcher-field-changed(int, int);
+    callback switcher-hints-toggled(bool);
+    callback switcher-position-changed(int);
+    callback switcher-delay-edited(string);
+    callback add-running(int);
+    callback add-file(int);
+    callback exception-mode-changed(int, int);
+    callback exception-hide-toggled(int, bool);
+    callback delete-exception(int);
+    callback delete-ignored(int);
+    callback delete-hover-ignored(int);
+    callback picker-choose(int);
+    callback picker-cancel();
+    callback import-file();
+    callback export-file();
+    callback import-confirm();
+    callback import-cancel();
+    callback quit-app();
+    // 用户关闭了错误提示条。
+    callback status-dismissed();
+    // 退出确认浮层是否显示。
+    property <bool> quit-open: false;
+
+    if root.page == 9 && root.fatal == "": WelcomePage {
+        mac: root.mac;
+        granted: root.accessibility-granted;
+        open-permission => { root.open-permission(0); }
+        open-settings => { root.page = 3; }
+        dismiss => { root.quit(); }
+        sets: root.switcher-tabs;
+        example-label: root.binding-rows[0].label;
+        example-key: root.binding-rows[0].key;
+        example-keys: root.binding-rows[0].keys;
+    }
+
+    HorizontalLayout {
+        visible: root.page != 9;
+        // 左侧导航：应用图标与运行状态、三组导航、底部“退出”。点过导航后，上下方向键在 0–8 页之间切换（9 为引导页）。
+        Rectangle {
+            width: 216px;
+            background: Theme.sidebar;
+            nav-keys := FocusScope {
+                enabled: !root.modal;
+                key-pressed(event) => {
+                    if (event.text == Key.DownArrow) {
+                        if (root.page < 8) { root.page += 1; }
+                        return accept;
+                    }
+                    if (event.text == Key.UpArrow) {
+                        if (root.page > 0 && root.page <= 8) { root.page -= 1; }
+                        return accept;
+                    }
+                    reject
+                }
+                VerticalLayout {
+                    padding: 10px;
+                    padding-top: root.unified-titlebar ? 44px : 22px;
+                    spacing: 2px;
+                    HorizontalLayout {
+                        padding-left: 6px;
+                        padding-bottom: 14px;
+                        spacing: 10px;
+                        alignment: start;
+                        Image { source: @image-url("../../../assets/icons/app.svg"); width: 30px; height: 30px; }
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: 1px;
+                            Text { text: @tr("TabTile"); font-size: 14px; font-weight: 600; }
+                            HorizontalLayout {
+                                spacing: 5px;
+                                alignment: start;
+                                VerticalLayout {
+                                    alignment: center;
+                                    Rectangle {
+                                        width: 7px;
+                                        height: 7px;
+                                        border-radius: 3.5px;
+                                        background: root.paused ? Palette.foreground.with-alpha(0.35) : Theme.success;
+                                    }
+                                }
+                                Text {
+                                    text: root.paused ? @tr("已暂停") : @tr("运行中");
+                                    font-size: 11px;
+                                    color: root.paused ? Palette.foreground.with-alpha(0.55) : Theme.success;
+                                }
+                            }
+                        }
+                    }
+                    NavGroup { text: @tr("偏好"); }
+                    NavItem { title: @tr("通用"); icon: @image-url("icons/general.svg"); mac: root.mac; focused: nav-keys.has-focus; active: root.page == 0; clicked => { root.page = 0; nav-keys.focus(); } }
+                    NavItem { title: @tr("权限"); icon: @image-url("icons/permissions.svg"); mac: root.mac; focused: nav-keys.has-focus; active: root.page == 1; clicked => { root.page = 1; nav-keys.focus(); } }
+                    NavItem { title: @tr("关于"); icon: @image-url("icons/about.svg"); mac: root.mac; focused: nav-keys.has-focus; active: root.page == 2; clicked => { root.page = 2; nav-keys.focus(); } }
+                    NavGroup { text: @tr("窗口管理"); }
+                    NavItem { title: @tr("布局快捷键"); icon: @image-url("icons/bindings.svg"); count: "\{root.layout-bound}/38"; mac: root.mac; focused: nav-keys.has-focus; active: root.page == 3; clicked => { root.page = 3; nav-keys.focus(); } }
+                    NavItem { title: @tr("自定义尺寸"); icon: @image-url("icons/custom.svg"); count: root.custom-rows.length > 0 ? "\{root.custom-rows.length}" : ""; mac: root.mac; focused: nav-keys.has-focus; active: root.page == 4; clicked => { root.page = 4; nav-keys.focus(); } }
+                    NavItem { title: @tr("显示器"); icon: @image-url("icons/displays.svg"); count: root.display-count > 0 ? "\{root.display-count}" : ""; mac: root.mac; focused: nav-keys.has-focus; active: root.page == 5; clicked => { root.page = 5; nav-keys.focus(); } }
+                    NavItem { title: @tr("切换器"); icon: @image-url("icons/switcher.svg"); count: "\{root.switcher-tabs.length}"; mac: root.mac; focused: nav-keys.has-focus; active: root.page == 6; clicked => { root.page = 6; nav-keys.focus(); } }
+                    NavItem { title: @tr("例外应用"); icon: @image-url("icons/exceptions.svg"); count: root.exception-rows.length + root.ignored-rows.length + root.hover-ignored-rows.length > 0 ? "\{root.exception-rows.length + root.ignored-rows.length + root.hover-ignored-rows.length}" : ""; mac: root.mac; focused: nav-keys.has-focus; active: root.page == 7; clicked => { root.page = 7; nav-keys.focus(); } }
+                    NavGroup { text: @tr("配置文件"); }
+                    NavItem { title: @tr("配置导入与导出"); icon: @image-url("icons/transfer.svg"); mac: root.mac; focused: nav-keys.has-focus; active: root.page == 8; clicked => { root.page = 8; nav-keys.focus(); } }
+                    // 把“退出”推到侧栏底部，与导航分开。
+                    Rectangle { vertical-stretch: 1; }
+                    NavItem { title: @tr("退出 TabTile"); icon: @image-url("icons/quit.svg"); mac: root.mac; active: false; clicked => { root.quit-open = true; } }
+                }
+            }
+        }
+        // 右侧内容：横幅卡片与页面；出错时提示条浮在底部，页面底部留出同样的空白。
+        Rectangle {
+            background: Theme.content;
+            VerticalLayout {
+                if root.banner != "": HorizontalLayout {
+                    padding-left: 28px;
+                    padding-right: 28px;
+                    padding-top: root.unified-titlebar ? 34px : 16px;
+                    Rectangle {
+                        border-radius: Theme.radius;
+                        background: Theme.warning.with-alpha(0.12);
+                        border-width: 1px;
+                        border-color: Theme.warning.with-alpha(0.35);
+                        HorizontalLayout {
+                            padding-left: 14px;
+                            padding-right: 12px;
+                            padding-top: 8px;
+                            padding-bottom: 8px;
+                            spacing: 10px;
+                            min-height: 40px;
+                            VerticalLayout {
+                                alignment: center;
+                                AlertIcon { tint: Theme.warning; }
+                            }
+                            Text {
+                                text: root.banner;
+                                vertical-alignment: center;
+                                wrap: word-wrap;
+                                horizontal-stretch: 1;
+                            }
+                            if root.banner-permissions: Button { text: @tr("查看权限"); enabled: !root.modal; clicked => { root.page = 1; } }
+                        }
+                    }
+                }
+                scroller := ScrollView {
+                    vertical-stretch: 1;
+                    VerticalLayout {
+                        padding: 28px;
+                        padding-top: root.unified-titlebar ? 38px : 24px;
+                        padding-bottom: root.status-error ? 84px : 28px;
+                        alignment: start;
+                        if !root.ready: Text { text: @tr("正在读取设置…"); color: Palette.foreground.with-alpha(0.6); }
+                        if root.ready && root.page == 0: GeneralPage {
+                            mac: root.mac;
+                            enabled: root.editable;
+                            login-on <=> root.login-on;
+                            login-note: root.login-note;
+                            menu-icon <=> root.menu-icon;
+                            language <=> root.language;
+                            language-changed(i) => { root.language-changed(i); }
+                            repeat-mode <=> root.repeat-mode;
+                            gap-text <=> root.gap-text;
+                            gap-outer <=> root.gap-outer;
+                            login-toggled(v) => { root.login-toggled(v); }
+                            menu-icon-toggled(v) => { root.menu-icon-toggled(v); }
+                            repeat-mode-changed(v) => { root.repeat-mode-changed(v); }
+                            gap-edited(v) => { root.gap-edited(v); }
+                            gap-outer-toggled(v) => { root.gap-outer-toggled(v); }
+                            drag-enabled <=> root.drag-enabled;
+                            drag-move: root.drag-move;
+                            drag-resize: root.drag-resize;
+                            drag-move-hint: root.drag-move-hint;
+                            drag-resize-hint: root.drag-resize-hint;
+                            drag-error: root.drag-error;
+                            drag-enabled-toggled(v) => { root.drag-enabled-toggled(v); }
+                            drag-mod-toggled(k, i) => { root.drag-mod-toggled(k, i); }
+                            hover-enabled <=> root.hover-enabled;
+                            hover-stop <=> root.hover-stop;
+                            hover-multi <=> root.hover-multi;
+                            hover-change <=> root.hover-change;
+                            hover-space <=> root.hover-space;
+                            hover-delay <=> root.hover-delay;
+                            hover-key <=> root.hover-key;
+                            hover-toggled(k, v) => { root.hover-toggled(k, v); }
+                            hover-delay-changed(i) => { root.hover-delay-changed(i); }
+                            hover-key-changed(i) => { root.hover-key-changed(i); }
+                            scroll-y <=> root.content-scroll;
+                            scroll-limit: scroller.content-height - scroller.visible-height;
+                            view-height: scroller.visible-height;
+                            wide: root.width >= 820px;
+                        }
+                        if root.ready && root.page == 1: PermissionsPage {
+                            mac: root.mac;
+                            enabled: root.editable;
+                            accessibility: root.accessibility-status;
+                            capture: root.capture-status;
+                            accessibility-granted: root.accessibility-granted;
+                            capture-granted: root.capture-granted;
+                            open-permission(i) => { root.open-permission(i); }
+                        }
+                        if root.ready && root.page == 2: AboutPage {
+                            enabled: root.editable;
+                            version: root.version;
+                            releases-url: root.releases-url;
+                            repo-url: root.repo-url;
+                            update-check <=> root.update-check;
+                            update-status: root.update-status;
+                            update-page: root.update-page;
+                            update-check-toggled(v) => { root.update-check-toggled(v); }
+                            open-link(u) => { root.open-link(u); }
+                        }
+                        if root.ready && root.page == 3: BindingsPage {
+                            rows: root.binding-rows;
+                            enabled: root.editable;
+                            query <=> root.bindings-query;
+                            categories: root.binding-categories;
+                            category-counts: root.binding-category-counts;
+                            scroll-y <=> root.content-scroll;
+                            scroll-limit: scroller.content-height - scroller.visible-height;
+                            view-height: scroller.visible-height;
+                            wide: root.width >= 820px;
+                            query-edited(t) => { root.bindings-query-edited(t); }
+                            record(i) => { root.binding-record(i); }
+                            clear(i) => { root.binding-clear(i); }
+                        }
+                        if root.ready && root.page == 4: CustomPage {
+                            rows: root.custom-rows;
+                            enabled: root.editable;
+                            titles: root.custom-titles;
+                            offsets <=> root.custom-offsets;
+                            scroll-y <=> root.content-scroll;
+                            scroll-limit: scroller.content-height - scroller.visible-height;
+                            view-height: scroller.visible-height;
+                            wide: root.width >= 820px;
+                            add => { root.custom-add(); }
+                            edit(i) => { root.custom-edit(i); }
+                            delete(i) => { root.custom-delete(i); }
+                            record(i) => { root.custom-record(i); }
+                            clear(i) => { root.custom-clear(i); }
+                        }
+                        if root.ready && root.page == 5: DisplaysPage {
+                            boxes: root.display-boxes;
+                            rows: root.display-rows;
+                            adjacent-rows: root.display-adjacent-rows;
+                            adjacent-record(i) => { root.display-adjacent-record(i); }
+                            adjacent-clear(i) => { root.display-adjacent-clear(i); }
+                            extent-w: root.display-extent-w;
+                            extent-h: root.display-extent-h;
+                            enabled: root.editable;
+                            record(i) => { root.display-record(i); }
+                            clear(i) => { root.display-clear(i); }
+                        }
+                        if root.ready && root.page == 6: SwitcherPage {
+                            mac: root.mac;
+                            enabled: root.editable;
+                            tabs: root.switcher-tabs;
+                            current <=> root.switcher-current;
+                            key: root.switcher-key;
+                        keys: root.switcher-keys;
+                            note: root.switcher-note;
+                            recording: root.switcher-recording;
+                            adding: root.switcher-adding;
+                            add-note: root.switcher-add-note;
+                            style <=> root.switcher-style;
+                            fields: root.switcher-fields;
+                            show-hints <=> root.switcher-hints;
+                            position <=> root.switcher-position;
+                            delay-text <=> root.switcher-delay-text;
+                            sample-icons: root.sample-icons;
+                            sample-names: root.sample-names;
+                            sample-titles: root.sample-titles;
+                            select(i) => { root.switcher-select(i); }
+                            add => { root.switcher-add(); }
+                            delete => { root.switcher-delete(); }
+                            record => { root.switcher-record(); }
+                            style-changed(i) => { root.switcher-style-changed(i); }
+                            field-changed(f, i) => { root.switcher-field-changed(f, i); }
+                            hints-toggled(v) => { root.switcher-hints-toggled(v); }
+                            position-changed(i) => { root.switcher-position-changed(i); }
+                            delay-edited(t) => { root.switcher-delay-edited(t); }
+                            show-permissions => { root.page = 1; }
+                        }
+                        if root.ready && root.page == 7: ExceptionsPage {
+                            enabled: root.editable;
+                            exceptions: root.exception-rows;
+                            ignored: root.ignored-rows;
+                            hover-ignored: root.hover-ignored-rows;
+                            add-running(t) => { root.add-running(t); }
+                            add-file(t) => { root.add-file(t); }
+                            mode-changed(i, m) => { root.exception-mode-changed(i, m); }
+                            hide-toggled(i, v) => { root.exception-hide-toggled(i, v); }
+                            delete-exception(i) => { root.delete-exception(i); }
+                            delete-ignored(i) => { root.delete-ignored(i); }
+                            delete-hover-ignored(i) => { root.delete-hover-ignored(i); }
+                        }
+                        if root.ready && root.page == 8: TransferPage {
+                            enabled: root.editable;
+                            config-path: root.config-path;
+                            import => { root.import-file(); }
+                            export => { root.export-file(); }
+                        }
+                    }
+                }
+            }
+            if root.status-error: ErrorBar {
+                x: 24px;
+                width: parent.width - 48px;
+                height: self.preferred-height;
+                y: parent.height - self.height - 16px;
+                text: root.status;
+                dismissed => { root.status-dismissed(); }
+            }
+        }
+    }
+    if root.custom-dialog && root.fatal == "": CustomDialog {
+        adding: root.custom-adding;
+        form: root.custom-form;
+        error: root.custom-error;
+        width-hint: root.custom-width-hint;
+        width-hint-error: root.custom-width-hint-error;
+        height-hint: root.custom-height-hint;
+        height-hint-error: root.custom-height-hint-error;
+        preview-shown: root.custom-preview-shown;
+        preview-x: root.custom-preview-x;
+        preview-y: root.custom-preview-y;
+        preview-w: root.custom-preview-w;
+        preview-h: root.custom-preview-h;
+        keep-w: root.custom-keep-w;
+        keep-h: root.custom-keep-h;
+        screen-ratio: root.custom-screen-ratio;
+        preview-note: root.custom-preview-note;
+        layout-hint: root.custom-layout-hint;
+        save(f) => { root.custom-save(f); }
+        cancel => { root.custom-cancel(); }
+        edited(f) => { root.custom-edited(f); }
+    }
+    if root.picker-open && root.fatal == "": AppPicker {
+        apps: root.picker-apps;
+        loading: root.picker-loading;
+        choose(i) => { root.picker-choose(i); }
+        cancel => { root.picker-cancel(); }
+    }
+    if root.import-open && root.fatal == "": ImportDialog {
+        lines: root.import-lines;
+        warnings: root.import-warnings;
+        confirm => { root.import-confirm(); }
+        cancel => { root.import-cancel(); }
+    }
+    if root.quit-open && root.fatal == "": QuitDialog {
+        confirm => {
+            root.quit-open = false;
+            root.quit-app();
+        }
+        cancel => { root.quit-open = false; }
+    }
+    // 连不上或版本不一致：整窗提示，只能关闭。
+    if root.fatal != "": Rectangle {
+        background: Palette.background;
+        VerticalLayout {
+            alignment: center;
+            spacing: 16px;
+            Text { text: root.fatal; font-size: 16px; horizontal-alignment: center; }
+            HorizontalLayout {
+                alignment: center;
+                Button { text: @tr("关闭"); clicked => { root.quit(); } }
+            }
+        }
+    }
+}

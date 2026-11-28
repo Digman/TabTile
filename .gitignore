@@ -1,0 +1,21 @@
+/target
+
+# 本地 AI Agent 规则与工具目录 / Local AI agent rules and tool state
+CLAUDE.md
+AGENTS.md
+GEMINI.md
+.claude/
+.superpowers/
+.impeccable/
+.taste-skill/
+
+# 产品与设计过程文档 / Product and design process documents
+PRODUCT.md
+DESIGN.md
+docs/superpowers/
+docs/research/
+
+# 本地脚本、截图草稿与缓存 / Local scripts, scratch screenshots and caches
+scripts/local/
+shots/
+__pycache__/

@@ -1,0 +1,102 @@
+# TabTile
+
+[简体中文](README.zh-CN.md)
+
+TabTile arranges windows with keyboard shortcuts and switches between individual windows, on both macOS and Windows.
+
+## Why TabTile
+
+- **One app for layout and switching.** Snap windows into place with shortcuts and switch between windows with ⌘Tab or Alt+Tab, without running two separate tools.
+- **Built for macOS and Windows.** Both platforms share the core layout, switching, and settings experience: a universal build for Apple Silicon and Intel Macs, and native x64 and ARM64 builds for Windows. Default shortcuts follow each platform's conventions.
+- **Light on resources.** Written in Rust on native system APIs. In 10-minute idle tests of the release build in macOS and Windows 11 ARM64 virtual machines, the background process used less than 20 MB of memory and under 0.6 seconds of CPU time. Settings run in a separate process that exits when you close the window.
+- **Switch windows, not just apps.** The switcher lists windows on other desktops and in full-screen apps. Choose app icons, window thumbnails, or a title list, and set up several shortcuts, each with its own filters.
+- **38 layout actions.** Halves, corners, thirds, fourths, sixths, maximize, center, grow and shrink, and move to an edge. For halves and corners, pressing the same shortcut again cycles the size through ½, ⅔, and ⅓; thirds and fourths step through positions.
+- **Send a window to any display.** Besides moving to the next or previous display, you can set a shortcut for "Move to Display N" to move the current window to that display, keeping its relative position and size. The Displays page in settings draws your displays as they are arranged and numbers them left to right, then top to bottom; while that page is open, each screen shows its number in large type in the top-left corner. These shortcuts are unassigned by default.
+- **Move and resize with the mouse.** Hold the modifier keys and move the mouse to move or resize the window under the pointer, without clicking.
+- **Focus follows the mouse.** Optionally, the window under the resting pointer comes to the front and takes focus, with conditions such as "only when moving to another display". Off by default.
+- **Ready to use.** Sensible default shortcuts, a setup guide on first launch, and an English or Simplified Chinese interface.
+- **No administrator rights on Windows.** The installer installs for the current user only.
+- **Free, open source, and private.** Apache-2.0 licensed with no telemetry. It checks GitHub for a new version once a day, which you can turn off in Settings.
+
+| macOS | Windows |
+| --- | --- |
+| ![Using layout shortcuts and the window switcher on macOS](docs/images/macos-demo.gif) | ![Using layout shortcuts and the window switcher on Windows](docs/images/windows-demo.gif) |
+
+| macOS · Window switcher settings | Windows · Layout shortcuts |
+| --- | --- |
+| ![Window switcher settings on macOS showing three switcher styles](docs/images/macos-switcher-en.png) | ![Layout shortcuts on Windows showing half-screen and corner layouts](docs/images/windows-layout-en.png) |
+
+## System requirements
+
+| Platform | OS version | Processor |
+| --- | --- | --- |
+| macOS | macOS 14 or later | Apple Silicon, Intel |
+| Windows | Windows 10 21H2 or later, Windows 11 | x64, ARM64 |
+
+## Download and install
+
+Download the file for your device from [Releases](https://github.com/Jason213/TabTile/releases). Each release includes `SHA256SUMS.txt` for checking the downloads.
+
+| File | Installation |
+| --- | --- |
+| `TabTile-<version>-macos-universal.dmg` | Open the disk image, drag `TabTile.app` into Applications, and open the app. |
+| `TabTile-<version>-windows-<x64\|arm64>-setup.exe` | Choose the installer for your architecture. It installs for the current user in `%LOCALAPPDATA%\Programs\TabTile` and adds a Start menu shortcut. |
+| `TabTile-<version>-windows-<x64\|arm64>.zip` | Choose the archive for your architecture, extract the whole folder, and run `tabtile.exe` from it. |
+
+### First launch
+
+- **macOS**. The app is signed with the project's own certificate and is not notarized by Apple. If macOS blocks the first launch, confirm that you downloaded it from Releases. Open **System Settings → Privacy & Security**, click **Open Anyway** next to the TabTile message, and follow the confirmation prompt. [Apple Support](https://support.apple.com/en-us/102445)
+- **Windows**. The installer and executables are not code-signed. If Microsoft Defender SmartScreen shows **Windows protected your PC**, confirm that you downloaded the file from Releases and that it matches `SHA256SUMS.txt`, then choose **More info → Run anyway**.
+
+Once TabTile is running, open Settings from the menu bar or system tray. If you hide the icon, open TabTile again to bring up Settings.
+
+## macOS permissions
+
+- **Accessibility** is required to manage windows and enable shortcuts. On first launch, follow the TabTile setup guide to **System Settings → Privacy & Security → Accessibility** and turn on TabTile.
+- **Screen Recording** is needed only for the thumbnail switcher style. You can skip it if you use app icons or the title list. Open the relevant system settings from **Permissions** in TabTile. The system may call this permission **Screen & System Audio Recording**. macOS may also ask you to confirm screen access when TabTile starts; choose **Allow** to keep thumbnails.
+- **After an upgrade**, if shortcuts stop working or thumbnails disappear, open **Permissions** in TabTile and turn TabTile back on in the relevant system setting. If the old entry is still enabled but TabTile reports that permission is missing, remove the old entry, add the current `TabTile.app`, and enable it.
+
+## Uninstall and local data
+
+| Installation type | Uninstall |
+| --- | --- |
+| macOS | Quit TabTile and remove `TabTile.app` from Applications. |
+| Windows installer | Uninstall TabTile under **Settings → Apps**, or run the uninstaller in the installation folder. |
+| Windows portable | If you enabled launch at login, turn it off in TabTile Settings. Quit TabTile and delete the extracted folder. |
+
+Uninstalling keeps `config.json` and the `logs/` directory at the following locations. You can reuse the configuration after reinstalling.
+
+| Platform | Configuration directory |
+| --- | --- |
+| macOS | `~/Library/Application Support/TabTile` |
+| Windows | `%APPDATA%\TabTile` |
+
+## Build from source
+
+Use Rust **1.100.0**. On macOS, install the Xcode command-line tools. On Windows, install Visual Studio Build Tools with the C++ tools and the Windows SDK. Run these commands from the source directory.
+
+```sh
+cargo build --workspace --locked
+cargo test --workspace --locked
+```
+
+- **macOS**. Run `scripts/mac-selfsign-setup.sh` to create a local signing identity, then run `scripts/mac-app-bundle.sh` to create `target/TabTile.app`. The signing setup asks you to confirm in Keychain. Keep using the same identity so macOS keeps the Accessibility permission after each rebuild.
+- **Windows**. Run `.\target\debug\tabtile.exe` in PowerShell. The settings executable is in the same directory. To build an installer and a portable zip, install [Inno Setup](https://jrsoftware.org/isinfo.php) 7, Python, and [cargo-about](https://github.com/EmbarkStudios/cargo-about) 0.9.3, then run `packaging\windows\release.ps1 -Arch <x64|arm64> -AppName TabTile -AppId <app ID> -Version <version> -Iscc <path to ISCC.exe> -OutDir target\dist` on a machine of that architecture. The app ID and version are in `scripts/app.env` and `Cargo.toml`.
+
+To build the universal disk image on macOS, add both Rust targets with `rustup target add x86_64-apple-darwin aarch64-apple-darwin`, install Python 3 and cargo-about 0.9.3, and set up the signing identity above; then run `scripts/mac-release.sh`. Integration tests are subcommands of `tabtile-itest`: on macOS, build them with `scripts/mac-itest-bundle.sh` and run one with `scripts/mac-run.sh <subcommand>`.
+
+Releases are built by the GitHub Actions workflow in `.github/workflows/release.yml` when a version tag is pushed. See [docs/RELEASING.md](docs/RELEASING.md) for the release steps.
+
+## Privacy
+
+TabTile does not collect or upload usage data. Configuration and logs stay on your device. Its only network request is a query to GitHub for the latest version: once a day after a successful check, and about once an hour while checks keep failing. It sends just the app version (plus the IP address any connection carries). When a new version is out it shows a notification. You can turn automatic checks off on the About page.
+
+## Acknowledgements and third-party licenses
+
+Thanks to [Slint](https://slint.dev/) for the settings UI framework. Notices for source code adapted from MIT-licensed projects, and the license conditions of Slint, are in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+
+The macOS disk image, Windows installer, and portable zip each include `THIRD-PARTY-LICENSES`, which lists the licenses of all bundled dependencies and the source code notices.
+
+## License
+
+TabTile is released under the [Apache License 2.0](LICENSE). If you redistribute TabTile or a modified version, keep the copyright and license notices and include the [NOTICE](NOTICE) file.

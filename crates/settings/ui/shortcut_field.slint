@@ -1,0 +1,174 @@
+// 录制框：显示当前组合，点击开始录制；“清除”把该目标设为未设置（切换器的套不显示）；下方红字显示未生效或未保存的原因。
+import { Palette } from "std-widgets.slint";
+import { Theme, AlertIcon } from "widgets.slint";
+
+// 快捷键列表的一行（布局动作或自定义尺寸）。`header` 为真时在这一行之前显示类别标题（也是该类别卡片的首行），
+// `last` 为该类别卡片的末行；
+// `summary` 是自定义尺寸的尺寸说明；`note` 是未生效或录制未保存的原因。
+export struct ShortcutRow {
+    category: string,
+    // 类别在全部类别中的序号（布局快捷键页的类别索引用）。
+    category-index: int,
+    header: bool,
+    last: bool,
+    label: string,
+    summary: string,
+    key: string,
+    // 当前组合逐个键帽的文字；未绑定为空。
+    keys: [string],
+    bound: bool,
+    note: string,
+    recording: bool,
+    // 行首小图（布局动作的窗口落点）；其他行为空图。
+    icon: image,
+}
+
+// 组合键的键帽：每个键一枚圆角小键帽，修饰键在前。
+export component KeyCaps inherits HorizontalLayout {
+    in property <[string]> keys;
+    spacing: 3px;
+    alignment: center;
+    // 外层纵向居中：横向布局会把子元素拉到整行高度，键帽要保持 20px 并居中。
+    for k in root.keys: VerticalLayout {
+        alignment: center;
+        Rectangle {
+            height: 20px;
+            width: max(20px, cap.preferred-width + 10px);
+            border-radius: 5px;
+            border-width: 1px;
+            border-color: Palette.border;
+            background: Theme.keycap;
+            drop-shadow-offset-y: 1px;
+            drop-shadow-color: Palette.border;
+            cap := Text {
+                text: k;
+                font-size: 11px;
+                font-weight: 500;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+        }
+    }
+}
+
+// 录制框：已设置时显示键帽，未设置时为虚线框加浅色“未设置”，录制中整框强调色。点击开始录制并取得焦点；
+// 聚焦且未录制时按 Delete 或 Backspace 清除。清除按钮 ✕ 始终在辅助功能树里，只在悬停或聚焦时显示。
+// 录制中的按键由常驻进程截获，所以录制状态下不响应清除。框旁的警示图标与下方红字说明未生效或未保存的原因。
+export component ShortcutField inherits VerticalLayout {
+    in property <string> label;
+    in property <string> key;
+    in property <[string]> keys;
+    in property <bool> bound;
+    in property <string> note;
+    in property <bool> recording;
+    in property <bool> enabled;
+    in property <bool> clearable: true;
+    callback record();
+    callback clear();
+    property <bool> can-clear: root.enabled && root.bound && root.clearable && !root.recording;
+    spacing: 3px;
+    alignment: center;
+    HorizontalLayout {
+        alignment: end;
+        spacing: 6px;
+        if root.note != "": VerticalLayout {
+            alignment: center;
+            AlertIcon { tint: Theme.danger; size: 16px; }
+        }
+        box := Rectangle {
+            width: 180px;
+            height: 28px;
+            border-radius: 7px;
+            accessible-role: button;
+            accessible-label: root.label == "" ? root.key : root.label + " " + root.key;
+            accessible-action-default => {
+                if (root.enabled && !root.recording) { root.record(); }
+            }
+            background: root.recording ? Theme.accent.with-alpha(0.08) : root.bound ? Theme.card : transparent;
+            border-width: root.recording ? 1.5px : root.bound ? 1px : 0px;
+            border-color: root.recording ? Theme.accent : focus.has-focus ? Theme.accent.with-alpha(0.6) : Palette.border;
+            opacity: root.enabled || root.recording ? 1 : 0.5;
+            if !root.bound && !root.recording: Path {
+                width: 180px;
+                height: 28px;
+                viewbox-width: 180;
+                viewbox-height: 28;
+                stroke: focus.has-focus ? Theme.accent : Palette.foreground.with-alpha(0.3);
+                stroke-width: focus.has-focus ? 1.5px : 1px;
+                stroke-dash-array: [3px, 3px];
+                commands: "M 7.5 0.5 H 172.5 A 7 7 0 0 1 179.5 7.5 V 20.5 A 7 7 0 0 1 172.5 27.5 H 7.5 A 7 7 0 0 1 0.5 20.5 V 7.5 A 7 7 0 0 1 7.5 0.5 Z";
+            }
+            if root.recording: Text {
+                text: @tr("按下组合键…（Esc 取消）");
+                font-size: 12px;
+                color: Theme.accent;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            if !root.recording && root.bound: KeyCaps { keys: root.keys; }
+            if !root.recording && !root.bound: Text {
+                text: root.key;
+                font-size: 12px;
+                color: Palette.foreground.with-alpha(0.45);
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            focus := FocusScope {
+                enabled: root.enabled || root.recording;
+                key-pressed(event) => {
+                    if ((event.text == Key.Delete || event.text == Key.Backspace) && root.can-clear) {
+                        root.clear();
+                        return accept;
+                    }
+                    reject
+                }
+            }
+            hover := TouchArea {
+                enabled: root.enabled && !root.recording;
+                mouse-cursor: pointer;
+                clicked => {
+                    focus.focus();
+                    root.record();
+                }
+            }
+            Rectangle {
+                property <bool> shown: root.can-clear && (hover.has-hover || x-touch.has-hover || focus.has-focus);
+                x: parent.width - self.width - 5px;
+                y: (parent.height - self.height) / 2;
+                width: 18px;
+                height: 18px;
+                border-radius: 9px;
+                opacity: self.shown ? 1 : 0;
+                accessible-role: button;
+                accessible-label: @tr("清除");
+                accessible-action-default => {
+                    if (root.can-clear) { root.clear(); }
+                }
+                background: x-touch.has-hover ? Palette.foreground.with-alpha(0.45) : Palette.foreground.with-alpha(0.25);
+                Path {
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    width: 8px;
+                    height: 8px;
+                    viewbox-width: 8;
+                    viewbox-height: 8;
+                    stroke: #FFFFFF;
+                    stroke-width: 1.3px;
+                    commands: "M 1 1 L 7 7 M 7 1 L 1 7";
+                }
+                x-touch := TouchArea {
+                    enabled: parent.shown;
+                    clicked => { root.clear(); }
+                }
+            }
+        }
+    }
+    if root.note != "": Text {
+        text: root.note;
+        color: Theme.danger;
+        font-size: 12px;
+        horizontal-alignment: right;
+        wrap: word-wrap;
+    }
+}

@@ -1,0 +1,89 @@
+// 关于页：版本、开发者、开源地址、版权与许可证。
+import { AboutSlint, Button, Palette, Switch } from "std-widgets.slint";
+import { Group, PageHead, SectionTitle, SettingRow, Theme } from "widgets.slint";
+
+export component AboutPage inherits VerticalLayout {
+    in property <bool> enabled: true;
+    in property <string> version;
+    in property <string> releases-url;
+    in property <string> repo-url;
+    // 每天自动检查新版本的开关、检查状态，以及可下载的新版本发布页（没有时为空）。
+    in-out property <bool> update-check;
+    in property <string> update-status;
+    in property <string> update-page;
+    callback update-check-toggled(bool);
+    callback open-link(string);
+    alignment: start;
+    spacing: 8px;
+    PageHead { title: @tr("关于"); subtitle: @tr("窗口布局与窗口切换"); }
+    HorizontalLayout {
+        spacing: 16px;
+        alignment: start;
+        padding-top: 4px;
+        padding-bottom: 8px;
+        Image { source: @image-url("../../../assets/icons/app.svg"); width: 64px; height: 64px; }
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            Text { text: @tr("TabTile"); font-size: 20px; font-weight: 700; }
+            Text { text: root.version; font-size: 13px; color: Palette.foreground.with-alpha(0.6); }
+        }
+    }
+    Group {
+        SettingRow {
+            first: true;
+            label: @tr("版本");
+            Text { text: root.version; vertical-alignment: center; }
+            Button {
+                text: root.update-page != "" ? @tr("前往下载") : @tr("检查新版本");
+                enabled: root.enabled;
+                clicked => { root.open-link(root.update-page != "" ? root.update-page : root.releases-url); }
+            }
+        }
+        SettingRow {
+            label: @tr("自动检查新版本");
+            note: root.update-status;
+            Switch {
+                enabled: root.enabled;
+                checked <=> root.update-check;
+                toggled => { root.update-check-toggled(self.checked); }
+            }
+        }
+        SettingRow {
+            label: @tr("开发者");
+            HorizontalLayout {
+                spacing: 6px;
+                Text { text: @tr("Jason213"); vertical-alignment: center; }
+                link := Text {
+                    text: @tr("https://github.com/Jason213");
+                    color: Theme.accent;
+                    vertical-alignment: center;
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.open-link("https://github.com/Jason213"); }
+                    }
+                }
+            }
+        }
+        SettingRow {
+            label: @tr("开源地址");
+            Text {
+                text: root.repo-url;
+                color: Theme.accent;
+                vertical-alignment: center;
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.open-link(root.repo-url); }
+                }
+            }
+        }
+        SettingRow {
+            label: @tr("许可证");
+            note: @tr("本软件按“原样”提供，不附带任何明示或默示的担保。");
+            Text { text: @tr("Apache-2.0"); vertical-alignment: center; }
+        }
+    }
+    Text { text: @tr("© 2026 Jason213"); font-size: 12px; color: Palette.foreground.with-alpha(0.6); }
+    SectionTitle { text: @tr("界面技术"); }
+    AboutSlint { max-height: 200px; }
+}

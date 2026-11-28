@@ -1,0 +1,102 @@
+# TabTile
+
+[English](README.md)
+
+TabTile 用快捷键排布窗口，并在各个窗口之间切换，macOS 与 Windows 都能用。
+
+## 为什么选 TabTile
+
+- **一个程序同时管布局和切换。** 用快捷键把窗口放到位，用 ⌘Tab 或 Alt+Tab 在窗口之间切换，不用同时装两个工具。
+- **macOS 与 Windows 都能用。** 两个平台共享核心的布局、切换与设置体验：Mac 版是同时支持 Apple 芯片与 Intel 的通用版本，Windows 版有原生的 x64 与 ARM64 版本。默认快捷键按各平台的习惯设置。
+- **占用资源少。** 用 Rust 基于系统原生接口编写。在 macOS 与 Windows 11 ARM64 虚拟机里对发布版做的 10 分钟空闲测试中，常驻进程占用内存不到 20 MB，累计 CPU 时间不到 0.6 秒。设置界面是单独的进程，关掉窗口就退出。
+- **按窗口切换，不只是按应用。** 切换器能列出其他桌面和全屏应用里的窗口。可选应用图标、窗口缩略图或标题列表三种样式，还能设多套快捷键，每套有自己的筛选条件。
+- **38 种布局动作。** 半屏、四角、三分、四分、六分、最大化、居中、放大缩小和贴边移动。半屏和四角连按同一快捷键时，尺寸在 ½、⅔、⅓ 之间循环；三分和四分则依次换位置。
+- **多显示器一键送达。** 除了移到下一块、上一块，还可以给“移到第 N 块显示器”设快捷键，把当前窗口按比例搬到指定的屏。设置里的“显示器”页按实际排布画出各屏并编号（从左到右、再从上到下）；停在这一页时，每块屏的左上角会显示大号编号，方便对照。这些快捷键默认不设置。
+- **用鼠标移动和调整窗口。** 按住修饰键移动鼠标，就能移动或调整指针下的窗口，不用点击。
+- **鼠标停在哪个窗口，焦点就到哪个窗口。** 可选开启：鼠标停在某个窗口上，就把它提到最前面并获得焦点，还能设成只在移到另一块显示器时生效。默认关闭。
+- **装好就能用。** 默认快捷键开箱可用，首次打开有设置引导，界面有中文与英文。
+- **Windows 上不需要管理员权限。** 安装程序只为当前用户安装。
+- **免费、开源、不收集数据。** Apache-2.0 许可，不收集任何使用数据；每天访问一次 GitHub 检查新版本，可在设置里关闭。
+
+| macOS | Windows |
+| --- | --- |
+| ![在 macOS 上用布局快捷键和窗口切换器](docs/images/macos-demo.gif) | ![在 Windows 上用布局快捷键和窗口切换器](docs/images/windows-demo.gif) |
+
+| macOS · 窗口切换设置 | Windows · 布局快捷键 |
+| --- | --- |
+| ![macOS 上的窗口切换设置，显示三种切换器样式](docs/images/macos-switcher-zh.png) | ![Windows 上的布局快捷键，显示半屏与四角布局](docs/images/windows-layout-zh.png) |
+
+## 系统要求
+
+| 平台 | 系统版本 | 处理器 |
+| --- | --- | --- |
+| macOS | macOS 14 或更高版本 | Apple 芯片、Intel |
+| Windows | Windows 10 21H2 或更高版本、Windows 11 | x64、ARM64 |
+
+## 下载与安装
+
+从 [Releases](https://github.com/Jason213/TabTile/releases) 下载适合你设备的文件。每个版本都附有 `SHA256SUMS.txt`，可用来核对下载的文件。
+
+| 文件 | 安装方法 |
+| --- | --- |
+| `TabTile-<版本>-macos-universal.dmg` | 打开磁盘映像，把 `TabTile.app` 拖到“应用程序”，再打开它。 |
+| `TabTile-<版本>-windows-<x64\|arm64>-setup.exe` | 按你的处理器架构选择安装程序。它为当前用户安装到 `%LOCALAPPDATA%\Programs\TabTile`，并在开始菜单添加快捷方式。 |
+| `TabTile-<版本>-windows-<x64\|arm64>.zip` | 按你的处理器架构选择压缩包，解压整个文件夹，运行其中的 `tabtile.exe`。 |
+
+### 首次打开
+
+- **macOS**：应用用项目自己的证书签名，没有经过 Apple 公证。如果首次打开被系统拦下，先确认文件是从 Releases 下载的，然后打开“系统设置 → 隐私与安全性”，在 TabTile 的提示旁点“仍要打开”，再按提示确认。[Apple 支持](https://support.apple.com/zh-cn/102445)
+- **Windows**：安装程序和程序文件都没有代码签名。如果 Microsoft Defender SmartScreen 显示“Windows 已保护你的电脑”，先确认文件是从 Releases 下载的、并与 `SHA256SUMS.txt` 一致，然后选“更多信息 → 仍要运行”。
+
+TabTile 运行后，从菜单栏或系统托盘打开设置。如果隐藏了图标，再次打开 TabTile 即可进入设置。
+
+## macOS 授权
+
+- **辅助功能**：管理窗口和启用快捷键都需要这项权限。首次打开时，按 TabTile 的设置引导前往“系统设置 → 隐私与安全性 → 辅助功能”，打开 TabTile。
+- **屏幕录制**：只有缩略图样式的切换器需要。使用应用图标或标题列表样式可以不授权。可在 TabTile 的“权限”里打开对应的系统设置；系统中这项权限也可能叫“屏幕与系统录音”。TabTile 启动时 macOS 也可能请你确认屏幕访问，选“允许”才能继续显示缩略图。
+- **升级之后**：如果快捷键失效或缩略图消失，在 TabTile 的“权限”里打开对应的系统设置，重新打开 TabTile 的权限开关。如果旧条目仍是打开状态，但 TabTile 仍提示缺少权限，删除旧条目，加入当前的 `TabTile.app` 并打开。
+
+## 卸载与本地数据
+
+| 安装方式 | 卸载方法 |
+| --- | --- |
+| macOS | 退出 TabTile，从“应用程序”中删除 `TabTile.app`。 |
+| Windows 安装程序 | 在“设置 → 应用”中卸载 TabTile，或运行安装目录里的卸载程序。 |
+| Windows 免安装版 | 如果开启了开机启动，先在 TabTile 设置里关闭。退出 TabTile，删除解压出的文件夹。 |
+
+卸载会保留以下位置的 `config.json` 与 `logs/` 目录，重新安装后可以继续使用原来的配置。
+
+| 平台 | 配置目录 |
+| --- | --- |
+| macOS | `~/Library/Application Support/TabTile` |
+| Windows | `%APPDATA%\TabTile` |
+
+## 从源码构建
+
+使用 Rust **1.100.0**。macOS 需要安装 Xcode 命令行工具；Windows 需要安装带 C++ 工具与 Windows SDK 的 Visual Studio Build Tools。在源码目录运行以下命令。
+
+```sh
+cargo build --workspace --locked
+cargo test --workspace --locked
+```
+
+- **macOS**：先运行 `scripts/mac-selfsign-setup.sh` 建立本机签名身份，再运行 `scripts/mac-app-bundle.sh` 生成 `target/TabTile.app`。建立签名身份时需要在钥匙串里确认。之后一直用同一个身份，每次重新构建后 macOS 都会保留辅助功能授权。
+- **Windows**：在 PowerShell 中运行 `.\target\debug\tabtile.exe`，设置程序在同一目录。要打安装程序和免安装 zip，先安装 [Inno Setup](https://jrsoftware.org/isinfo.php) 7、Python 和 [cargo-about](https://github.com/EmbarkStudios/cargo-about) 0.9.3，再在对应架构的机器上运行 `packaging\windows\release.ps1 -Arch <x64|arm64> -AppName TabTile -AppId <应用标识> -Version <版本> -Iscc <ISCC.exe 路径> -OutDir target\dist`。应用标识与版本见 `scripts/app.env` 与 `Cargo.toml`。
+
+在 macOS 上打通用磁盘映像前，先用 `rustup target add x86_64-apple-darwin aarch64-apple-darwin` 添加两个 Rust 目标，安装 Python 3 与 cargo-about 0.9.3，并按上文建好签名身份，再运行 `scripts/mac-release.sh`。集成测试是 `tabtile-itest` 的子命令：macOS 上先用 `scripts/mac-itest-bundle.sh` 打包，再用 `scripts/mac-run.sh <子命令>` 运行。
+
+推送版本标签时，由 `.github/workflows/release.yml` 里的 GitHub Actions 工作流构建发布产物，发布步骤见 [docs/RELEASING.md](docs/RELEASING.md)。
+
+## 隐私
+
+TabTile 不收集或上传使用数据，配置和日志保存在本机。唯一的网络请求是向 GitHub 查询最新版本：成功后每天一次，失败时约每小时重试一次，只发送应用版本号（以及网络连接本身必然带的 IP 地址）；发现新版本时会弹出通知，可在“关于”页关闭自动检查。
+
+## 致谢与第三方许可
+
+感谢 [Slint](https://slint.dev/) 提供设置界面框架。改编自 MIT 许可开源项目的源码声明，以及 Slint 的许可条件，见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)。
+
+macOS 磁盘映像、Windows 安装程序和免安装 zip 都附有 `THIRD-PARTY-LICENSES`，其中列出所有随附依赖的许可和源码声明。
+
+## 许可证
+
+TabTile 以 [Apache License 2.0](LICENSE) 发布。再分发 TabTile 或其修改版时，请保留版权与许可声明，并随附 [NOTICE](NOTICE) 文件。

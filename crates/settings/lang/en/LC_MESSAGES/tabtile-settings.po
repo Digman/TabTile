@@ -1,0 +1,1169 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: tabtile-settings\n"
+"Language: en\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+#: ui/about.slint:11
+msgctxt "AboutPage"
+msgid "关于"
+msgstr "About"
+
+#: ui/about.slint:11
+msgctxt "AboutPage"
+msgid "窗口布局与窗口切换"
+msgstr "Window layout and switching"
+
+#: ui/about.slint:15
+msgctxt "AboutPage"
+msgid "版本"
+msgstr "Version"
+
+#: ui/about.slint:17
+msgctxt "AboutPage"
+msgid "检查新版本"
+msgstr "Check for Updates"
+
+#: ui/about.slint:38
+msgctxt "AboutPage"
+msgid "前往下载"
+msgstr "Download"
+
+#: ui/about.slint:44
+msgctxt "AboutPage"
+msgid "自动检查新版本"
+msgstr "Check for updates automatically"
+
+#: ui/about.slint:20
+msgctxt "AboutPage"
+msgid "开发者"
+msgstr "Developer"
+
+#: ui/about.slint:23
+msgctxt "AboutPage"
+msgid "Jason213"
+msgstr "Jason213"
+
+#: ui/about.slint:25
+msgctxt "AboutPage"
+msgid "https://github.com/Jason213"
+msgstr "https://github.com/Jason213"
+
+#: ui/about.slint:35
+msgctxt "AboutPage"
+msgid "开源地址"
+msgstr "Source code"
+
+#: ui/about.slint:37
+msgctxt "AboutPage"
+msgid "许可证"
+msgstr "License"
+
+#: ui/about.slint:38
+msgctxt "AboutPage"
+msgid "本软件按“原样”提供，不附带任何明示或默示的担保。"
+msgstr "This software is provided “as is”, without express or implied warranty."
+
+#: ui/about.slint:39
+msgctxt "AboutPage"
+msgid "Apache-2.0"
+msgstr "Apache-2.0"
+
+#: ui/about.slint:42
+msgctxt "AboutPage"
+msgid "© 2026 Jason213"
+msgstr "© 2026 Jason213"
+
+#: ui/about.slint:43
+msgctxt "AboutPage"
+msgid "界面技术"
+msgstr "User interface"
+
+#: ui/app.slint:49
+msgctxt "QuitDialog"
+msgid "退出 TabTile？"
+msgstr "Quit TabTile?"
+
+#: ui/app.slint:51
+msgctxt "QuitDialog"
+msgid "退出后窗口布局快捷键、切换器、鼠标拖动和悬停聚焦都会停止，直到再次打开 TabTile。"
+msgstr "Layout shortcuts, window switching, mouse dragging and focus follows mouse will stop until you reopen TabTile."
+
+#: ui/app.slint:59
+msgctxt "QuitDialog"
+msgid "取消"
+msgstr "Cancel"
+
+#: ui/app.slint:60
+msgctxt "QuitDialog"
+msgid "退出"
+msgstr "Quit"
+
+#: ui/app.slint:67
+msgctxt "AppWindow"
+msgid "TabTile 设置"
+msgstr "TabTile Settings"
+
+#: ui/app.slint:79
+msgctxt "AppWindow"
+msgid "修改即时生效"
+msgstr "Changes take effect immediately"
+
+#: ui/app.slint:224
+msgctxt "AppWindow"
+msgid "TabTile"
+msgstr "TabTile"
+
+#: ui/app.slint:226
+msgctxt "AppWindow"
+msgid "偏好"
+msgstr "Preferences"
+
+#: ui/app.slint:227
+msgctxt "AppWindow"
+msgid "通用"
+msgstr "General"
+
+#: ui/app.slint:228
+msgctxt "AppWindow"
+msgid "权限"
+msgstr "Permissions"
+
+#: ui/app.slint:229
+msgctxt "AppWindow"
+msgid "关于"
+msgstr "About"
+
+#: ui/app.slint:230
+msgctxt "AppWindow"
+msgid "窗口管理"
+msgstr "Window management"
+
+#: ui/app.slint:231
+msgctxt "AppWindow"
+msgid "布局快捷键"
+msgstr "Layout shortcuts"
+
+#: ui/app.slint:232
+msgctxt "AppWindow"
+msgid "自定义尺寸"
+msgstr "Custom sizes"
+
+msgctxt "AppWindow"
+msgid "显示器"
+msgstr "Displays"
+
+#: ui/app.slint:233
+msgctxt "AppWindow"
+msgid "切换器"
+msgstr "Switcher"
+
+#: ui/app.slint:234
+msgctxt "AppWindow"
+msgid "例外应用"
+msgstr "App exceptions"
+
+#: ui/app.slint:235
+msgctxt "AppWindow"
+msgid "配置文件"
+msgstr "Configuration"
+
+#: ui/app.slint:236
+msgctxt "AppWindow"
+msgid "配置导入与导出"
+msgstr "Import and export"
+
+#: ui/app.slint:239
+msgctxt "AppWindow"
+msgid "退出 TabTile"
+msgstr "Quit TabTile"
+
+#: ui/app.slint:260
+msgctxt "AppWindow"
+msgid "查看权限"
+msgstr "View permissions"
+
+#: ui/app.slint:269
+msgctxt "AppWindow"
+msgid "正在读取设置…"
+msgstr "Loading settings…"
+
+#: ui/app.slint:438
+msgctxt "AppWindow"
+msgid "关闭"
+msgstr "Close"
+
+#: ui/app_picker.slint:31
+msgctxt "AppPicker"
+msgid "选择运行中的应用"
+msgstr "Choose a running app"
+
+#: ui/app_picker.slint:32
+msgctxt "AppPicker"
+msgid "正在读取…"
+msgstr "Loading…"
+
+#: ui/app_picker.slint:50
+msgctxt "AppPicker"
+msgid "取消"
+msgstr "Cancel"
+
+#: ui/bindings.slint:17
+msgctxt "BindingsPage"
+msgid "布局快捷键"
+msgstr "Layout shortcuts"
+
+#: ui/bindings.slint:17
+msgctxt "BindingsPage"
+msgid "38 个动作 · 9 类"
+msgstr "38 actions in 9 categories"
+
+#: ui/bindings.slint:19
+msgctxt "BindingsPage"
+msgid "查找布局动作"
+msgstr "Search layout actions"
+
+#: ui/bindings.slint:53
+msgctxt "BindingsPage"
+msgid "没有匹配的动作"
+msgstr "No matching actions"
+
+#: ui/custom.slint:28
+msgctxt "CustomPage"
+msgid "自定义尺寸"
+msgstr "Custom sizes"
+
+#: ui/custom.slint:28
+msgctxt "CustomPage"
+msgid "窗口尺寸、位置和显示器"
+msgstr "Window size, position and display"
+
+#: ui/custom.slint:55
+msgctxt "CustomPage"
+msgid "编辑"
+msgstr "Edit"
+
+#: ui/custom.slint:56
+msgctxt "CustomPage"
+msgid "删除"
+msgstr "Delete"
+
+#: ui/custom.slint:62
+msgctxt "CustomPage"
+msgid "还没有自定义尺寸。"
+msgstr "No custom sizes yet."
+
+#: ui/custom.slint:66
+msgctxt "CustomPage"
+msgid ""
+"宽高在 0 到 1 之间（含 1）表示可用区域的比例；大于 1 表示"
+"逻辑单位；留空保持当前尺寸。"
+msgstr "For width and height, use a fraction up to 1 or a length above 1. Leave blank to keep the current size."
+
+#: ui/custom.slint:126
+msgctxt "CustomDialog"
+msgid "新增自定义尺寸"
+msgstr "Add custom size"
+
+#: ui/custom.slint:126
+msgctxt "CustomDialog"
+msgid "编辑自定义尺寸"
+msgstr "Edit custom size"
+
+#: ui/custom.slint:134
+msgctxt "CustomDialog"
+msgid "名称"
+msgstr "Name"
+
+#: ui/custom.slint:140
+msgctxt "CustomDialog"
+msgid "宽"
+msgstr "Width"
+
+#: ui/custom.slint:143 ui/custom.slint:255
+msgctxt "CustomDialog"
+msgid "保持当前宽度"
+msgstr "Keep current width"
+
+#: ui/custom.slint:154
+msgctxt "CustomDialog"
+msgid "高"
+msgstr "Height"
+
+#: ui/custom.slint:157 ui/custom.slint:261
+msgctxt "CustomDialog"
+msgid "保持当前高度"
+msgstr "Keep current height"
+
+#: ui/custom.slint:168
+msgctxt "CustomDialog"
+msgid ""
+"0 到 1 之间（含 1）表示占可用区域的比例，如 0.8 为 80%；大"
+"于 1 表示长度，单位为 pt（Windows 为 DIP），如 1200；留空保"
+"持窗口当前的宽或高。"
+msgstr "Enter a fraction up to 1 (0.8 means 80% of the available space), or a length above 1 in pt (DIP on Windows). Leave blank to keep the current dimension."
+
+#: ui/custom.slint:173
+msgctxt "CustomDialog"
+msgid "位置"
+msgstr "Position"
+
+#: ui/custom.slint:175
+msgctxt "CustomDialog"
+msgid "居中"
+msgstr "Center"
+
+#: ui/custom.slint:175
+msgctxt "CustomDialog"
+msgid "上"
+msgstr "Top"
+
+#: ui/custom.slint:175
+msgctxt "CustomDialog"
+msgid "下"
+msgstr "Bottom"
+
+#: ui/custom.slint:175
+msgctxt "CustomDialog"
+msgid "左"
+msgstr "Left"
+
+#: ui/custom.slint:175
+msgctxt "CustomDialog"
+msgid "右"
+msgstr "Right"
+
+#: ui/custom.slint:175
+msgctxt "CustomDialog"
+msgid "左上"
+msgstr "Top left"
+
+#: ui/custom.slint:175
+msgctxt "CustomDialog"
+msgid "右上"
+msgstr "Top right"
+
+#: ui/custom.slint:175
+msgctxt "CustomDialog"
+msgid "左下"
+msgstr "Bottom left"
+
+#: ui/custom.slint:175
+msgctxt "CustomDialog"
+msgid "右下"
+msgstr "Bottom right"
+
+#: ui/custom.slint:175
+msgctxt "CustomDialog"
+msgid "自定义原点"
+msgstr "Custom origin"
+
+#: ui/custom.slint:183
+msgctxt "CustomDialog"
+msgid "原点 X"
+msgstr "Origin X"
+
+#: ui/custom.slint:194
+msgctxt "CustomDialog"
+msgid "原点 Y"
+msgstr "Origin Y"
+
+#: ui/custom.slint:204
+msgctxt "CustomDialog"
+msgid "目标显示器"
+msgstr "Target display"
+
+#: ui/custom.slint:206
+msgctxt "CustomDialog"
+msgid "不变"
+msgstr "Current display"
+
+#: ui/custom.slint:206
+msgctxt "CustomDialog"
+msgid "下一块"
+msgstr "Next display"
+
+#: ui/custom.slint:206
+msgctxt "CustomDialog"
+msgid "上一块"
+msgstr "Previous display"
+
+#: ui/custom.slint:206
+msgctxt "CustomDialog"
+msgid "指定显示器"
+msgstr "Specific display"
+
+#: ui/custom.slint:212
+msgctxt "CustomDialog"
+msgid "显示器序号（从 1 起）"
+msgstr "Display number (starts at 1)"
+
+#: ui/custom.slint:227
+msgctxt "CustomDialog"
+msgid "预览"
+msgstr "Preview"
+
+#: ui/custom.slint:286
+msgctxt "CustomDialog"
+msgid "取消"
+msgstr "Cancel"
+
+#: ui/custom.slint:288
+msgctxt "CustomDialog"
+msgid "保存"
+msgstr "Save"
+
+#: ui/exceptions.slint:30
+msgctxt "ExceptionsPage"
+msgid "例外应用"
+msgstr "App exceptions"
+
+#: ui/exceptions.slint:30
+msgctxt "ExceptionsPage"
+msgid "布局、窗口切换与悬停聚焦规则"
+msgstr "Rules for layout, switching and focus follows mouse"
+
+#: ui/exceptions.slint:31
+msgctxt "ExceptionsPage"
+msgid "切换例外"
+msgstr "Switcher exceptions"
+
+#: ui/exceptions.slint:33
+msgctxt "ExceptionsPage"
+msgid ""
+"在这些应用里按切换组合键时，按所选时机交给应用自己处"
+"理；也可以让它们不出现在切换器中。"
+msgstr "Choose when each app handles the switcher shortcut itself. You can also hide it from the switcher."
+
+#: ui/exceptions.slint:48
+#: ui/exceptions.slint:48
+msgctxt "ExceptionsPage"
+msgid "删除"
+msgstr "Delete"
+
+#: ui/exceptions.slint:53
+msgctxt "ExceptionsPage"
+msgid "放行"
+msgstr "Pass through"
+
+#: ui/exceptions.slint:57
+msgctxt "ExceptionsPage"
+msgid "从不"
+msgstr "Never"
+
+#: ui/exceptions.slint:57
+msgctxt "ExceptionsPage"
+msgid "位于前台时"
+msgstr "When active"
+
+#: ui/exceptions.slint:57
+msgctxt "ExceptionsPage"
+msgid "全屏时"
+msgstr "In full screen"
+
+#: ui/exceptions.slint:62
+msgctxt "ExceptionsPage"
+msgid "在切换器中隐藏"
+msgstr "Hide in switcher"
+
+#: ui/exceptions.slint:74
+#: ui/exceptions.slint:74
+msgctxt "ExceptionsPage"
+msgid "从运行中的应用添加…"
+msgstr "Add running app…"
+
+#: ui/exceptions.slint:75
+#: ui/exceptions.slint:75
+msgctxt "ExceptionsPage"
+msgid "选择应用程序…"
+msgstr "Choose app…"
+
+#: ui/exceptions.slint:77
+msgctxt "ExceptionsPage"
+msgid "布局忽略"
+msgstr "Layout exceptions"
+
+#: ui/exceptions.slint:79
+msgctxt "ExceptionsPage"
+msgid "这些应用位于前台时，布局快捷键不生效，按键交给应用自己处理。"
+msgstr "When these apps are active, they receive layout shortcuts directly."
+
+#: ui/general.slint:31
+msgctxt "GeneralPage"
+msgid "⌃"
+msgstr "⌃"
+
+#: ui/general.slint:31
+msgctxt "GeneralPage"
+msgid "⌥"
+msgstr "⌥"
+
+#: ui/general.slint:31
+msgctxt "GeneralPage"
+msgid "⇧"
+msgstr "⇧"
+
+#: ui/general.slint:31
+msgctxt "GeneralPage"
+msgid "⌘"
+msgstr "⌘"
+
+#: ui/general.slint:31
+msgctxt "GeneralPage"
+msgid "Ctrl"
+msgstr "Ctrl"
+
+#: ui/general.slint:31
+msgctxt "GeneralPage"
+msgid "Alt"
+msgstr "Alt"
+
+#: ui/general.slint:31
+msgctxt "GeneralPage"
+msgid "Shift"
+msgstr "Shift"
+
+#: ui/general.slint:31
+msgctxt "GeneralPage"
+msgid "Win"
+msgstr "Win"
+
+#: ui/general.slint:34
+msgctxt "GeneralPage"
+msgid "通用"
+msgstr "General"
+
+#: ui/general.slint:34
+msgctxt "GeneralPage"
+msgid "启动、窗口间隙与鼠标"
+msgstr "Startup, window spacing and mouse"
+
+#: ui/general.slint:35
+msgctxt "GeneralPage"
+msgid "启动与外观"
+msgstr "Startup and appearance"
+
+#: ui/general.slint:39
+msgctxt "GeneralPage"
+msgid "界面语言"
+msgstr "Interface language"
+
+#: ui/general.slint:43
+msgctxt "GeneralPage"
+msgid "跟随系统"
+msgstr "System Default"
+
+#: ui/general.slint:43
+msgctxt "GeneralPage"
+msgid "English"
+msgstr "English"
+
+#: ui/general.slint:49
+msgctxt "GeneralPage"
+msgid "登录时启动"
+msgstr "Start at login"
+
+#: ui/general.slint:50
+msgctxt "GeneralPage"
+msgid "如果以前在系统设置里手动添加过 TabTile，请删掉那一条，避免重复启动。"
+msgstr "Remove any login entry you added manually so TabTile starts only once."
+
+#: ui/general.slint:64
+msgctxt "GeneralPage"
+msgid "显示菜单栏图标"
+msgstr "Show menu bar icon"
+
+#: ui/general.slint:64
+msgctxt "GeneralPage"
+msgid "显示托盘图标"
+msgstr "Show system tray icon"
+
+#: ui/general.slint:65
+msgctxt "GeneralPage"
+msgid "隐藏后，再次打开 TabTile 即可进入设置。"
+msgstr "To open settings with the icon hidden, reopen TabTile."
+
+#: ui/general.slint:65
+msgctxt "GeneralPage"
+msgid "再次运行 TabTile 即可进入设置。"
+msgstr "Run TabTile again to open settings."
+
+#: ui/general.slint:73
+msgctxt "GeneralPage"
+msgid "窗口布局"
+msgstr "Window layout"
+
+#: ui/general.slint:77
+msgctxt "GeneralPage"
+msgid "连按同一快捷键"
+msgstr "Repeat a layout shortcut"
+
+#: ui/general.slint:81
+msgctxt "GeneralPage"
+msgid "不动作"
+msgstr "Do nothing"
+
+#: ui/general.slint:81
+msgctxt "GeneralPage"
+msgid "循环尺寸"
+msgstr "Cycle sizes"
+
+#: ui/general.slint:81
+msgctxt "GeneralPage"
+msgid "跨到相邻显示器"
+msgstr "Move to adjacent display"
+
+#: ui/general.slint:87
+msgctxt "GeneralPage"
+msgid "窗口间隙（{}）"
+msgstr "Window gap ({})"
+
+#: ui/general.slint:87
+msgctxt "GeneralPage"
+msgid "pt"
+msgstr "pt"
+
+#: ui/general.slint:87
+msgctxt "GeneralPage"
+msgid "DIP"
+msgstr "DIP"
+
+#: ui/general.slint:101
+msgctxt "GeneralPage"
+msgid "间隙也应用于屏幕边缘"
+msgstr "Apply gap at screen edges"
+
+#: ui/general.slint:109
+msgctxt "GeneralPage"
+msgid "鼠标拖动窗口"
+msgstr "Mouse dragging"
+
+#: ui/general.slint:113
+msgctxt "GeneralPage"
+msgid "用鼠标拖动窗口"
+msgstr "Drag windows with the mouse"
+
+#: ui/general.slint:114
+msgctxt "GeneralPage"
+msgid "按住修饰键，移动鼠标即可移动窗口"
+msgstr "Hold the modifiers and move the pointer to move a window."
+
+#: ui/general.slint:122
+msgctxt "GeneralPage"
+msgid "移动窗口"
+msgstr "Move window"
+
+#: ui/general.slint:132
+msgctxt "GeneralPage"
+msgid "调整大小"
+msgstr "Resize window"
+
+#: ui/general.slint:133
+msgctxt "GeneralPage"
+msgid "从离开始移动处最近的角或边调整"
+msgstr "Resize from the nearest corner or edge."
+
+#: ui/general.slint:133
+msgctxt "GeneralPage"
+msgid "从离开始移动处最近的角或边调整。{}"
+msgstr "Resize from the nearest corner or edge. {}"
+
+#: ui/permissions.slint:12
+msgctxt "PermissionsPage"
+msgid "权限"
+msgstr "Permissions"
+
+#: ui/permissions.slint:12
+msgctxt "PermissionsPage"
+msgid "系统授权与访问状态"
+msgstr "System permissions and access"
+
+#: ui/permissions.slint:16
+msgctxt "PermissionsPage"
+msgid "辅助功能"
+msgstr "Accessibility"
+
+#: ui/permissions.slint:18
+#: ui/permissions.slint:18
+msgctxt "PermissionsPage"
+msgid "打开系统设置"
+msgstr "Open System Settings"
+
+#: ui/permissions.slint:21
+msgctxt "PermissionsPage"
+msgid "屏幕录制（缩略图样式需要）"
+msgstr "Screen Recording (for thumbnails)"
+
+#: ui/permissions.slint:29
+msgctxt "PermissionsPage"
+msgid "普通用户权限"
+msgstr "Standard user access"
+
+#: ui/permissions.slint:30
+msgctxt "PermissionsPage"
+msgid "布局与切换不需要额外授权。"
+msgstr "Layout and switching need no extra permissions."
+
+#: ui/permissions.slint:31
+msgctxt "PermissionsPage"
+msgid "正在使用"
+msgstr "Active"
+
+#: ui/permissions.slint:34
+msgctxt "PermissionsPage"
+msgid "管理员窗口"
+msgstr "Administrator windows"
+
+#: ui/permissions.slint:35
+msgctxt "PermissionsPage"
+msgid "以普通权限运行时，部分管理员窗口的操作可能受到限制。"
+msgstr "Some actions on elevated windows require administrator rights."
+
+#: ui/permissions.slint:36
+msgctxt "PermissionsPage"
+msgid "受权限限制"
+msgstr "Limited"
+
+#: ui/shortcut_field.slint:45
+msgctxt "ShortcutField"
+msgid "按下组合键…（Esc 取消）"
+msgstr "Press shortcut… (Esc to cancel)"
+
+#: ui/shortcut_field.slint:60
+msgctxt "ShortcutField"
+msgid "清除"
+msgstr "Clear"
+
+#: ui/switcher.slint:108
+msgctxt "SwitcherPage"
+msgid "切换器"
+msgstr "Switcher"
+
+#: ui/switcher.slint:108
+msgctxt "SwitcherPage"
+msgid "组合键、范围和样式"
+msgstr "Shortcuts, scope and style"
+
+#: ui/switcher.slint:123
+msgctxt "SwitcherPage"
+msgid "按下组合键…（Esc 取消）"
+msgstr "Press shortcut… (Esc to cancel)"
+
+#: ui/switcher.slint:130
+msgctxt "SwitcherPage"
+msgid "删除此套"
+msgstr "Delete set"
+
+#: ui/switcher.slint:143
+msgctxt "SwitcherPage"
+msgid "切换组合键"
+msgstr "Switcher shortcut"
+
+#: ui/switcher.slint:155
+msgctxt "SwitcherPage"
+msgid "切换器样式"
+msgstr "Switcher style"
+
+#: ui/switcher.slint:161
+msgctxt "SwitcherPage"
+msgid "应用图标"
+msgstr "App icons"
+
+#: ui/switcher.slint:161
+msgctxt "SwitcherPage"
+msgid "缩略图"
+msgstr "Thumbnails"
+
+#: ui/switcher.slint:161
+msgctxt "SwitcherPage"
+msgid "标题列表"
+msgstr "Title list"
+
+#: ui/switcher.slint:178
+msgctxt "SwitcherPage"
+msgid "缩略图需要屏幕录制权限。"
+msgstr "Thumbnails require Screen Recording permission."
+
+#: ui/switcher.slint:179
+msgctxt "SwitcherPage"
+msgid "查看权限"
+msgstr "View permissions"
+
+#: ui/switcher.slint:195
+msgctxt "SwitcherPage"
+msgid "显示按键提示"
+msgstr "Show key hints"
+
+#: ui/switcher.slint:203
+msgctxt "SwitcherPage"
+msgid "全部套共用"
+msgstr "Shared by all sets"
+
+#: ui/switcher.slint:207
+msgctxt "SwitcherPage"
+msgid "出现位置"
+msgstr "Show switcher on"
+
+#: ui/switcher.slint:211
+msgctxt "SwitcherPage"
+msgid "鼠标所在屏幕"
+msgstr "Display with pointer"
+
+#: ui/switcher.slint:211
+msgctxt "SwitcherPage"
+msgid "焦点窗口所在屏幕"
+msgstr "Display with focused window"
+
+#: ui/switcher.slint:211
+msgctxt "SwitcherPage"
+msgid "主屏幕"
+msgstr "Primary display"
+
+#: ui/switcher.slint:232
+msgctxt "SwitcherPage"
+msgid "显示延迟（毫秒）"
+msgstr "Show delay (ms)"
+
+#: ui/transfer.slint:12
+msgctxt "TransferPage"
+msgid "配置导入与导出"
+msgstr "Import and export"
+
+#: ui/transfer.slint:12
+msgctxt "TransferPage"
+msgid "JSON 文件"
+msgstr "JSON files"
+
+#: ui/transfer.slint:13
+msgctxt "TransferPage"
+msgid "JSON 配置"
+msgstr "JSON configuration"
+
+#: ui/transfer.slint:17
+msgctxt "TransferPage"
+msgid "导入配置"
+msgstr "Import settings"
+
+#: ui/transfer.slint:18
+msgctxt "TransferPage"
+msgid ""
+"先预览布局快捷键、自定义尺寸和切换器套数，再替换当前配"
+"置；替换前会备份当前配置。"
+msgstr "Preview shortcuts, sizes and switcher sets before importing. Your current settings are backed up first."
+
+#: ui/transfer.slint:19
+msgctxt "TransferPage"
+msgid "导入配置…"
+msgstr "Import…"
+
+#: ui/transfer.slint:22
+msgctxt "TransferPage"
+msgid "导出配置"
+msgstr "Export settings"
+
+#: ui/transfer.slint:23
+msgctxt "TransferPage"
+msgid "导出布局、快捷键、切换器、例外应用与自定义尺寸。"
+msgstr "Save your layouts, shortcuts, switcher settings, app exceptions and custom sizes."
+
+#: ui/transfer.slint:24
+msgctxt "TransferPage"
+msgid "导出配置…"
+msgstr "Export…"
+
+#: ui/transfer.slint:27
+msgctxt "TransferPage"
+msgid "配置文件位置"
+msgstr "Configuration file"
+
+#: ui/transfer.slint:30
+msgctxt "TransferPage"
+msgid ""
+"TabTile 运行时手动修改这个文件不会生效，并会在下次从设置"
+"窗口修改时被覆盖。"
+msgstr "Manual edits made while TabTile is running will be overwritten the next time you change a setting."
+
+#: ui/transfer.slint:55
+msgctxt "ImportDialog"
+msgid "导入预览"
+msgstr "Import preview"
+
+#: ui/transfer.slint:56
+msgctxt "ImportDialog"
+msgid "将用以下内容替换当前配置："
+msgstr "Replace the current settings with the following?"
+
+#: ui/transfer.slint:57 ui/transfer.slint:59
+msgctxt "ImportDialog"
+msgid "· {}"
+msgstr "· {}"
+
+#: ui/transfer.slint:58
+msgctxt "ImportDialog"
+msgid "注意："
+msgstr "Warnings"
+
+#: ui/transfer.slint:64
+msgctxt "ImportDialog"
+msgid "取消"
+msgstr "Cancel"
+
+#: ui/transfer.slint:65
+msgctxt "ImportDialog"
+msgid "导入"
+msgstr "Import"
+
+#: ui/welcome.slint:16
+msgctxt "WelcomePage"
+msgid "欢迎使用 TabTile"
+msgstr "Welcome to TabTile"
+
+#: ui/welcome.slint:17
+msgctxt "WelcomePage"
+msgid "移动窗口、接管 ⌘Tab 需要“辅助功能”权限。"
+msgstr "Moving windows and handling ⌘Tab require Accessibility permission."
+
+#: ui/welcome.slint:17
+msgctxt "WelcomePage"
+msgid "TabTile 在系统托盘中运行。"
+msgstr "TabTile runs in the system tray."
+
+#: ui/welcome.slint:39
+msgctxt "WelcomePage"
+msgid "默认按 Alt+Tab 切换窗口。"
+msgstr "Press Alt+Tab to switch windows by default."
+
+#: ui/welcome.slint:43
+msgctxt "WelcomePage"
+msgid "在设置的“布局快捷键”页可以查看和修改窗口布局快捷键。"
+msgstr "View and change window layout shortcuts under Layout shortcuts in Settings."
+
+#: ui/welcome.slint:47
+msgctxt "WelcomePage"
+msgid "以普通权限运行时，部分管理员窗口的操作可能受到限制。"
+msgstr "Some actions on administrator windows are limited when TabTile runs with standard permissions."
+
+#: ui/welcome.slint:56
+msgctxt "WelcomePage"
+msgid "打开系统设置"
+msgstr "Open System Settings"
+
+#: ui/welcome.slint:61
+msgctxt "WelcomePage"
+msgid "打开设置"
+msgstr "Open Settings"
+
+#: ui/welcome.slint:67
+msgctxt "WelcomePage"
+msgid "完成"
+msgstr "Done"
+
+#: ui/welcome.slint:67
+msgctxt "WelcomePage"
+msgid "稍后"
+msgstr "Later"
+
+#: ui/welcome.slint:67
+msgctxt "WelcomePage"
+msgid "知道了"
+msgstr "Got it"
+
+msgctxt "AppWindow"
+msgid "运行中"
+msgstr "Running"
+
+msgctxt "AppWindow"
+msgid "已暂停"
+msgstr "Paused"
+
+msgctxt "ErrorBar"
+msgid "关闭提示"
+msgstr "Dismiss"
+
+msgctxt "PermissionsPage"
+msgid "授权后请重新打开 TabTile。"
+msgstr "Reopen TabTile after granting access."
+
+msgctxt "AboutPage"
+msgid "TabTile"
+msgstr "TabTile"
+
+msgctxt "ExceptionsPage"
+msgid "还没有切换例外。"
+msgstr "No switcher exceptions yet."
+
+msgctxt "ExceptionsPage"
+msgid "还没有忽略的应用。"
+msgstr "No ignored apps yet."
+
+msgctxt "BindingsPage"
+msgid "匹配 {}"
+msgstr "Matches: {}"
+
+msgctxt "WelcomePage"
+msgid "点“打开系统设置”。"
+msgstr "Click “Open System Settings”."
+
+msgctxt "WelcomePage"
+msgid "打开 TabTile 的开关。列表里没有时，点“+”添加 TabTile。"
+msgstr "Turn on TabTile. If it isn’t listed, click “+” to add it."
+
+msgctxt "WelcomePage"
+msgid "辅助功能"
+msgstr "Accessibility"
+
+msgctxt "WelcomePage"
+msgid "已授权"
+msgstr "Granted"
+
+msgctxt "WelcomePage"
+msgid "未授权"
+msgstr "Not granted"
+
+msgctxt "AddTab"
+msgid "新增"
+msgstr "Add"
+
+msgctxt "CustomPage"
+msgid "新增尺寸"
+msgstr "Add size"
+
+msgctxt "SwitcherPage"
+msgid "窗口范围与排序"
+msgstr "Window scope and order"
+
+msgctxt "BindingsPage"
+msgid "{} 个动作"
+msgstr "{} actions"
+
+msgctxt "WelcomePage"
+msgid "已授权：现在可以用快捷键整理窗口，按 ⌘Tab 切换窗口。"
+msgstr "Permission granted. You can now arrange windows with shortcuts and switch windows with ⌘Tab."
+
+msgctxt "WelcomePage"
+msgid "常用快捷键"
+msgstr "Shortcuts"
+
+#: ui/general.slint:162
+msgctxt "GeneralPage"
+msgid "鼠标悬停聚焦"
+msgstr "Focus follows mouse"
+
+#: ui/general.slint:166
+msgctxt "GeneralPage"
+msgid "鼠标停留的窗口自动获得焦点"
+msgstr "Focus the window under the pointer"
+
+#: ui/general.slint:167
+msgctxt "GeneralPage"
+msgid "鼠标停在哪个窗口上，就把它提到最前面并获得焦点"
+msgstr "When the pointer rests on a window, bring it to the front and focus it"
+
+#: ui/general.slint:175
+msgctxt "GeneralPage"
+msgid "鼠标停下后才切换"
+msgstr "Wait until the pointer stops"
+
+#: ui/general.slint:183
+msgctxt "GeneralPage"
+msgid "等待时间"
+msgstr "Delay"
+
+#: ui/general.slint:184
+msgctxt "GeneralPage"
+msgid "鼠标停下多久后切换"
+msgstr "How long the pointer rests before switching"
+
+#: ui/general.slint:184
+msgctxt "GeneralPage"
+msgid "鼠标移入窗口多久后切换"
+msgstr "How long after the pointer enters a window"
+
+#: ui/general.slint:189
+msgctxt "GeneralPage"
+msgid "{} 毫秒"
+msgstr "{} ms"
+
+#: ui/general.slint:195
+msgctxt "GeneralPage"
+msgid "仅在连接两块及以上显示器时"
+msgstr "Only with two or more displays"
+
+#: ui/general.slint:203
+msgctxt "GeneralPage"
+msgid "仅在移到另一块显示器时"
+msgstr "Only when moving to another display"
+
+#: ui/general.slint:211
+msgctxt "GeneralPage"
+msgid "切换桌面后不自动聚焦"
+msgstr "Don't focus after switching Spaces"
+
+#: ui/general.slint:219
+msgctxt "GeneralPage"
+msgid "按住此键时暂停"
+msgstr "Hold to pause"
+
+#: ui/general.slint:224
+msgctxt "GeneralPage"
+msgid "⌃ Control"
+msgstr "⌃ Control"
+
+#: ui/general.slint:224
+msgctxt "GeneralPage"
+msgid "⌥ Option"
+msgstr "⌥ Option"
+
+#: ui/general.slint:224
+msgctxt "GeneralPage"
+msgid "不使用"
+msgstr "None"
+
+#: ui/exceptions.slint:137
+msgctxt "ExceptionsPage"
+msgid "悬停聚焦忽略"
+msgstr "Focus follows mouse exceptions"
+
+#: ui/exceptions.slint:139
+msgctxt "ExceptionsPage"
+msgid "光标停在这些应用的窗口上时，不自动切换焦点。"
+msgstr "Windows of these apps don't take focus when the pointer rests on them."
+
+msgctxt "DisplaysPage"
+msgid "显示器"
+msgstr "Displays"
+
+msgctxt "DisplaysPage"
+msgid "编号按排布从左到右、再从上到下"
+msgstr "Numbered by position: left to right, then top to bottom"
+
+msgctxt "DisplaysPage"
+msgid "显示器 {}"
+msgstr "Display {}"
+
+msgctxt "DisplaysPage"
+msgid "主屏"
+msgstr "Main"
+
+msgctxt "DisplaysPage"
+msgid "连接两块及以上显示器时才用得上"
+msgstr "Useful once two or more displays are connected"
+
+msgctxt "DisplaysPage"
+msgid "移到指定显示器"
+msgstr "Move to a specific display"
+
+msgctxt "DisplayRowItem"
+msgid "未连接，按下时不动作"
+msgstr "Not connected; the shortcut does nothing"
+
+msgctxt "DisplaysPage"
+msgid "移到相邻显示器"
+msgstr "Move to the adjacent display"
+
+msgctxt "DisplaysPage"
+msgid "显示器 {}，主屏"
+msgstr "Display {}, main"
