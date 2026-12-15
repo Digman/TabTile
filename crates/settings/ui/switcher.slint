@@ -173,9 +173,11 @@ export component SwitcherPage inherits VerticalLayout {
     in-out property <int> style;
     in property <[FieldRow]> fields;
     in-out property <bool> show-hints;
-    // 同一应用的窗口合并为一项；“应用”选“当前应用”时不生效，开关置灰。
+    // 同一应用的窗口合并为一项（“应用”不是“当前应用”时显示）与显示浏览器标签页（“应用”为“当前应用”时显示）：
+    // 两行按应用范围同一帧互换，只显示当前适用的一项，取值各自保留。
     in-out property <bool> group-by-app;
-    in property <bool> group-available;
+    in-out property <bool> browser-tabs;
+    in property <bool> apps-current;
     in-out property <int> position;
     in-out property <string> delay-text;
     // 样式卡示例里的三个系统自带应用（左、中、右）。
@@ -190,6 +192,7 @@ export component SwitcherPage inherits VerticalLayout {
     callback field-changed(int, int);
     callback hints-toggled(bool);
     callback group-toggled(bool);
+    callback browser-tabs-toggled(bool);
     callback position-changed(int);
     callback delay-edited(string);
     callback show-permissions();
@@ -307,13 +310,23 @@ export component SwitcherPage inherits VerticalLayout {
                         selected => { root.field-changed(f.field, self.current-index); }
                     }
                 }
-                // 第一行是“应用”，合并开关紧跟其后。
-                if i == 0: SettingRow {
+                // 第一行是“应用”，适用的开关紧跟其后。
+                if i == 0 && !root.apps-current: SettingRow {
                     label: @tr("同一应用的窗口合并为一项");
+                    note: @tr("切换时一并带出同一桌面上未最小化的窗口。");
                     Switch {
-                        enabled: root.enabled && root.group-available;
+                        enabled: root.enabled;
                         checked <=> root.group-by-app;
                         toggled => { root.group-toggled(self.checked); }
+                    }
+                }
+                if i == 0 && root.apps-current: SettingRow {
+                    label: @tr("显示浏览器标签页");
+                    note: root.mac ? @tr("按窗口列出 Chrome、Edge 和 Safari 的所有标签页。") : @tr("按窗口列出 Chrome 和 Edge 的所有标签页。");
+                    Switch {
+                        enabled: root.enabled;
+                        checked <=> root.browser-tabs;
+                        toggled => { root.browser-tabs-toggled(self.checked); }
                     }
                 }
             }

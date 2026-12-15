@@ -183,7 +183,8 @@ export component AppWindow inherits Window {
     in property <[FieldRow]> switcher-fields;
     in-out property <bool> switcher-hints;
     in-out property <bool> switcher-group;
-    in property <bool> switcher-group-available;
+    in-out property <bool> switcher-browser-tabs;
+    in property <bool> switcher-apps-current;
     in-out property <int> switcher-position;
     in-out property <string> switcher-delay-text;
     in property <[AppRow]> exception-rows;
@@ -245,6 +246,7 @@ export component AppWindow inherits Window {
     callback switcher-field-changed(int, int);
     callback switcher-hints-toggled(bool);
     callback switcher-group-toggled(bool);
+    callback switcher-browser-tabs-toggled(bool);
     callback switcher-position-changed(int);
     callback switcher-delay-edited(string);
     callback add-running(int);
@@ -506,7 +508,8 @@ export component AppWindow inherits Window {
                             fields: root.switcher-fields;
                             show-hints <=> root.switcher-hints;
                             group-by-app <=> root.switcher-group;
-                            group-available: root.switcher-group-available;
+                            browser-tabs <=> root.switcher-browser-tabs;
+                            apps-current: root.switcher-apps-current;
                             position <=> root.switcher-position;
                             delay-text <=> root.switcher-delay-text;
                             sample-icons: root.sample-icons;
@@ -520,6 +523,7 @@ export component AppWindow inherits Window {
                             field-changed(f, i) => { root.switcher-field-changed(f, i); }
                             hints-toggled(v) => { root.switcher-hints-toggled(v); }
                             group-toggled(v) => { root.switcher-group-toggled(v); }
+                            browser-tabs-toggled(v) => { root.switcher-browser-tabs-toggled(v); }
                             position-changed(i) => { root.switcher-position-changed(i); }
                             delay-edited(t) => { root.switcher-delay-edited(t); }
                             show-permissions => { root.page = 1; }

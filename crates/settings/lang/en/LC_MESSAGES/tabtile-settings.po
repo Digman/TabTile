@@ -801,6 +801,22 @@ msgctxt "SwitcherPage"
 msgid "同一应用的窗口合并为一项"
 msgstr "Merge windows of the same app"
 
+msgctxt "SwitcherPage"
+msgid "切换时一并带出同一桌面上未最小化的窗口。"
+msgstr "Bring forward windows on this desktop that aren’t minimized."
+
+msgctxt "SwitcherPage"
+msgid "显示浏览器标签页"
+msgstr "Show browser tabs"
+
+msgctxt "SwitcherPage"
+msgid "按窗口列出 Chrome、Edge 和 Safari 的所有标签页。"
+msgstr "List tabs from all windows in Chrome, Edge, and Safari."
+
+msgctxt "SwitcherPage"
+msgid "按窗口列出 Chrome 和 Edge 的所有标签页。"
+msgstr "List tabs from all windows in Chrome and Edge."
+
 #: ui/switcher.slint:203
 msgctxt "SwitcherPage"
 msgid "全部套共用"

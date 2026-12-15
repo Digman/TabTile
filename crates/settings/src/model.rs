@@ -811,6 +811,19 @@ pub fn set_group_by_app(cfg: &mut Config, set: usize, on: bool) -> Result<(), La
     Ok(())
 }
 
+/// 第 `set` 套的“显示浏览器标签页”（只在应用范围为当前应用时生效）。
+///
+/// # Errors
+/// 套不存在时返回“目标不存在”。
+pub fn set_browser_tabs(cfg: &mut Config, set: usize, on: bool) -> Result<(), Label> {
+    cfg.switcher
+        .sets
+        .get_mut(set)
+        .ok_or(i18n::NO_TARGET)?
+        .browser_tabs = on;
+    Ok(())
+}
+
 /// 删除第 `set` 套（其后各套前移）。
 ///
 /// # Errors
@@ -1526,6 +1539,15 @@ mod tests {
         set_show_hints(&mut cfg, 1, false).unwrap();
         assert!(!cfg.switcher.sets[1].show_hints);
         assert!(cfg.switcher.sets[0].show_hints);
+    }
+
+    #[test]
+    fn browser_tabs_toggles_per_set() {
+        let mut cfg = Config::default();
+        set_browser_tabs(&mut cfg, 2, false).unwrap();
+        assert!(!cfg.switcher.sets[2].browser_tabs);
+        assert!(cfg.switcher.sets[0].browser_tabs);
+        assert_eq!(set_browser_tabs(&mut cfg, 9, true), Err(i18n::NO_TARGET));
     }
 
     #[test]

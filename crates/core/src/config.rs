@@ -107,6 +107,7 @@ pub fn default_switcher() -> SwitcherConfig {
         on_release: OnRelease::Switch,
         show_hints: true,
         group_by_app: false,
+        browser_tabs: true,
     };
     SwitcherConfig {
         position: OverlayPosition::MouseScreen,
@@ -333,6 +334,13 @@ fn parse_set(
             false
         }),
     };
+    let browser_tabs = match m.get("browser_tabs") {
+        None => base.browser_tabs,
+        Some(b) => b.as_bool().unwrap_or_else(|| {
+            w.push(|lang| lang.invalid_default(&format!("{path}.browser_tabs"), b, "true"));
+            true
+        }),
+    };
     Some(SwitcherSet {
         shortcut,
         apps: enum_field(m, "apps", APP_SCOPES, base.apps, &path, w),
@@ -347,6 +355,7 @@ fn parse_set(
         on_release: enum_field(m, "on_release", ON_RELEASE, base.on_release, &path, w),
         show_hints,
         group_by_app,
+        browser_tabs,
     })
 }
 
@@ -417,6 +426,7 @@ fn switcher_json(c: &SwitcherConfig) -> Value {
                 "on_release": enum_name(ON_RELEASE, &s.on_release),
                 "show_hints": s.show_hints,
                 "group_by_app": s.group_by_app,
+                "browser_tabs": s.browser_tabs,
             })
         })
         .collect();
@@ -1255,6 +1265,31 @@ mod tests {
         assert_eq!(r.config, cfg);
         let text = std::fs::read_to_string(&p).unwrap();
         assert!(text.contains("\"on_release\": \"keep_open\""), "{text}");
+    }
+
+    #[test]
+    fn browser_tabs_defaults_on_and_roundtrips() {
+        assert!(default_switcher().sets.iter().all(|s| s.browser_tabs));
+        let r = parse(r#"{"version":1,"switcher":{"sets":[{"shortcut":"cmd+grave"}]}}"#);
+        assert!(r.config.switcher.sets[0].browser_tabs);
+        let r = parse(
+            r#"{"version":1,"switcher":{"sets":[{"shortcut":"cmd+grave","browser_tabs":false}]}}"#,
+        );
+        assert!(!r.config.switcher.sets[0].browser_tabs);
+        let r = parse(
+            r#"{"version":1,"switcher":{"sets":[{"shortcut":"cmd+grave","browser_tabs":3}]}}"#,
+        );
+        assert!(r.config.switcher.sets[0].browser_tabs);
+        assert!(r.warnings.iter().any(|w| w.contains("browser_tabs")));
+        // 关闭的值写回再读回仍为 false。
+        let mut cfg = Config::default();
+        cfg.switcher.sets[2].browser_tabs = false;
+        let p = tmp_dir("browser-tabs").join("config.json");
+        save_atomic(&p, &cfg).unwrap();
+        let r = load(&p);
+        assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+        assert!(!r.config.switcher.sets[2].browser_tabs);
+        assert!(r.config.switcher.sets[0].browser_tabs);
     }
 
     #[test]

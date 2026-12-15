@@ -1339,6 +1339,43 @@ fn adding_set_shows_recording_tab() {
     );
 }
 
+/// 应用范围为当前应用时只显示“显示浏览器标签页”，其他范围只显示合并开关；两项取值互不影响，
+/// 标签说明按平台列出受支持的浏览器。
+#[test]
+fn switcher_shows_only_applicable_toggle() {
+    use i_slint_backend_testing::ElementHandle;
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = zh_window();
+    ui.set_ready(true);
+    ui.set_page(6);
+    ui.set_switcher_tabs(set_tabs(1));
+    ui.set_switcher_fields(ModelRc::new(VecModel::from(vec![FieldRow {
+        field: 0,
+        label: "应用".into(),
+        options: ModelRc::new(VecModel::from(vec![slint::SharedString::from("当前应用")])),
+        index: 0,
+    }])));
+    let count = |label: &str| ElementHandle::find_by_accessible_label(&ui, label).count();
+    ui.set_switcher_group(true);
+    ui.set_switcher_browser_tabs(false);
+    ui.set_mac(true);
+    ui.set_switcher_apps_current(true);
+    assert_eq!(count("显示浏览器标签页"), 1);
+    assert_eq!(count("同一应用的窗口合并为一项"), 0);
+    assert_eq!(count("按窗口列出 Chrome、Edge 和 Safari 的所有标签页。"), 1);
+    ui.set_mac(false);
+    assert_eq!(count("按窗口列出 Chrome 和 Edge 的所有标签页。"), 1);
+    ui.set_switcher_apps_current(false);
+    assert_eq!(count("显示浏览器标签页"), 0);
+    assert_eq!(count("同一应用的窗口合并为一项"), 1);
+    assert_eq!(count("切换时一并带出同一桌面上未最小化的窗口。"), 1);
+    assert!(ui.get_switcher_group());
+    assert!(!ui.get_switcher_browser_tabs());
+    ui.set_switcher_apps_current(true);
+    assert!(ui.get_switcher_group());
+    assert!(!ui.get_switcher_browser_tabs());
+}
+
 /// 例外应用两张表都为空时，各有一句空状态说明，两组添加按钮都在。
 #[test]
 fn exceptions_empty_state_offers_add() {

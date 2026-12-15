@@ -114,6 +114,8 @@ pub struct SwitcherSet {
     pub show_hints: bool,
     /// 同一应用的窗口合并为一项（`apps` 为 `Current` 时不生效）。
     pub group_by_app: bool,
+    /// 应用范围为当前应用、前台是受支持的浏览器时列出标签页；`apps` 不是 `Current` 时不生效。
+    pub browser_tabs: bool,
 }
 
 /// 切换器的全局设置与各套快捷键。
@@ -227,6 +229,7 @@ pub(crate) mod tests {
             on_release: OnRelease::Switch,
             show_hints: true,
             group_by_app: false,
+            browser_tabs: true,
         }
     }
 
