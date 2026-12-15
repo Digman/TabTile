@@ -30,9 +30,9 @@ pub use recency::{MAX_APPS, MAX_WINDOWS, Recency};
 pub use session::{ActionKey, Input, NavKey, Output, QUIT_CONFIRM_MS, Session, session_key};
 pub use tab_session::{ConfirmKind, TabOutput, TabSession, TabWindow};
 pub use tabs::{
-    Browser, DialogCheck, MEMORY_LABELS, TabClose, TabId, TabInfo, TabRead, TabRef, TabStrip,
-    TabTable, TabTarget, browser_of, checked, clean_tab_title, close_confirmed, poll_close,
-    preflight, switch_index, switched, tabs_browser,
+    Browser, DialogCheck, MEMORY_LABELS, SelectOps, TabClose, TabId, TabInfo, TabRead, TabRef,
+    TabStrip, TabTable, TabTarget, browser_of, checked, clean_tab_title, close_confirmed,
+    close_selected, poll_close, preflight, switch_index, switched, tabs_browser,
 };
 pub use theme::{OverlayTheme, Rgba, overlay_theme};
 

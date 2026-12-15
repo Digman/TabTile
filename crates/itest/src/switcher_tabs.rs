@@ -1,4 +1,4 @@
-//! `switcher-tabs <chrome|edge|safari>` 子命令：标签模式的端到端验收。临时配置只留一套 Alt+`（当前应用、显示浏览器标签页、
+//! `switcher-tabs <chrome|edge|safari> [--vertical]` 子命令：标签模式的端到端验收。临时配置只留一套 Alt+`（当前应用、显示浏览器标签页、
 //! 图标样式，检验标签模式强制用列表），驱动真实常驻程序与真实浏览器。每个用例自己打开、核验并关闭测试窗口，用例之间
 //! 不共享窗口；驱动用自己的会话号读标签核对页数、当前页与身份，与常驻程序日志只按窗口号和操作前序号关联，不跨进程
 //! 比较标签身份。打开会话前核对前台与焦点是测试窗口，打开后先等到该会话进入标签模式或回退再发其他键；输出不含页面标题。
@@ -1025,11 +1025,14 @@ fn preflight(br: TabApp) -> Option<String> {
     None
 }
 
-/// `switcher-tabs <chrome|edge|safari>` 子命令：逐行输出 `case:` 结果，末行 `switcher-tabs: N ok, M fail`。
+/// `switcher-tabs <chrome|edge|safari> [--vertical]` 子命令：逐行输出 `case:` 结果，末行 `switcher-tabs: N ok, M fail`。
 pub fn switcher_tabs(args: &[String]) -> bool {
-    let Some(br) = tab_app(args.first().map(String::as_str)) else {
-        out!("switcher-tabs: 未知浏览器 {:?}", args.first());
-        return false;
+    let br = match tab_app(args) {
+        Ok(br) => br,
+        Err(e) => {
+            out!("switcher-tabs: {e}");
+            return false;
+        }
     };
     harness::run(move || {
         let mut t = Tally::new();

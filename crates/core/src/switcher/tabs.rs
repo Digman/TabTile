@@ -204,16 +204,20 @@ pub fn checked(tabs: Vec<TabInfo>) -> TabRead {
 /// # Errors
 /// 回读与目标不符时返回 `TabClose::Changed(fresh)`。
 pub fn preflight(fresh: &TabRead, target: &TabTarget) -> Result<(), TabClose> {
+    if in_place(fresh, target).is_some_and(|t| t.active == Some(target.active)) {
+        Ok(())
+    } else {
+        Err(TabClose::Changed(fresh.clone()))
+    }
+}
+
+/// 回读 `fresh` 是标签列表、页数与 `target` 记下的相同且原位仍是目标时，返回原位的标签；否则为 None。
+fn in_place<'a>(fresh: &'a TabRead, target: &TabTarget) -> Option<&'a TabInfo> {
     match fresh {
-        TabRead::Tabs(tabs)
-            if tabs.len() == target.count
-                && tabs
-                    .get(target.index)
-                    .is_some_and(|t| t.id == target.id && t.active == Some(target.active)) =>
-        {
-            Ok(())
+        TabRead::Tabs(tabs) if tabs.len() == target.count => {
+            tabs.get(target.index).filter(|t| t.id == target.id)
         }
-        _ => Err(TabClose::Changed(fresh.clone())),
+        _ => None,
     }
 }
 
@@ -304,6 +308,113 @@ pub fn poll_close(
             return close_outcome(target, &after, dialog);
         }
         last = Some((after, dialog, ended.saturating_sub(started)));
+    }
+}
+
+/// 关闭没有关闭控件的标签时用到的平台操作（垂直标签栏、标签很多时的横向标签栏只给当前标签显示关闭按钮）。实现
+/// 记下每次回读到的各标签元素，按身份动手。
+pub trait SelectOps {
+    /// 标签的关闭控件。
+    type Control;
+    /// 回读该窗口（每次自带新的读取预算），并记下这次读到的标签元素。
+    fn read(&mut self) -> TabRead;
+    /// 选中已记下的身份为 `id` 的标签，不把浏览器窗口带到前台。
+    fn select(&mut self, id: TabId);
+    /// 最近一次回读里身份为 `id` 的标签唯一的关闭控件。
+    fn control(&mut self, id: TabId) -> Option<Self::Control>;
+    /// 按下关闭控件 `control`，按回读与确认框检查轮询出关闭结论（见 [`poll_close`]）。
+    fn close(&mut self, control: Self::Control) -> TabClose;
+    /// 起点以来的时长。
+    fn now(&self) -> Duration;
+    /// 等待 `d`。
+    fn sleep(&mut self, d: Duration);
+}
+
+/// 关闭没有关闭控件的后台标签 `target`（预检时记下的位置与页数）：先选中它，等它成为当前并露出关闭控件后关闭，
+/// 再切回原来的当前标签 `original`。两段等待各以 `limit` 为限（自各自开始起算），每轮先等 `poll` 再回读。
+///
+/// 等待中的回读按预检的标准核对：页数或目标位置变了（含窗口已关）就不动手，按已变化交回这次回读，免得在变化后的
+/// 窗口里关错页或连最后一页一起关掉；读不了时继续等。
+///
+/// 没关掉时（等到期仍没有关闭控件，什么也不发；或按下关闭控件后确定没关掉，此时再回读一次）按最后一次回读决定
+/// 是否切回：浏览器还停在目标上（例如固定标签）才切回，原来的标签仍是当前（选中没生效或已被切回）直接按没关掉
+/// 结束，页数或目标位置变了、当前标签已换成别的或读不了时按已变化交回这次回读，不把当前标签再切走，也不凭记下的
+/// 旧元素动作。切回没能确认时同样按已变化交回最后一次回读。
+///
+/// 弹出确认框（`Blocked`）时留给用户处理，判断不了（`Unsure`）时不再动它。关掉后只在原来的标签仍在且不是当前时
+/// 切回；切回得到确认时，已关闭的结论改用切回后的回读（列表里的当前标签与浏览器一致，下次预检才对得上），没能
+/// 确认时仍用关闭时的回读。
+pub fn close_selected<O: SelectOps>(
+    ops: &mut O,
+    target: &TabTarget,
+    original: TabId,
+    limit: Duration,
+    poll: Duration,
+) -> TabClose {
+    /// 选中后等到的结果：可以关闭（带关闭控件），或窗口已与预检时不同。
+    enum Ready<C> {
+        Close(C),
+        Changed,
+    }
+    ops.select(target.id);
+    let (ready, last) = wait_read(ops, limit, poll, |ops, read| match read {
+        TabRead::Unreadable => None,
+        _ if in_place(read, target).is_none() => Some(Ready::Changed),
+        _ if switched(read, target.id) => ops.control(target.id).map(Ready::Close),
+        _ => None,
+    });
+    let (result, last) = match ready {
+        Some(Ready::Close(c)) => match ops.close(c) {
+            TabClose::Failed => (TabClose::Failed, ops.read()),
+            result => (result, last),
+        },
+        Some(Ready::Changed) => return TabClose::Changed(last),
+        None => (TabClose::Failed, last),
+    };
+    let back = match &result {
+        TabClose::Closed(TabRead::Tabs(tabs)) => tabs
+            .iter()
+            .any(|t| t.id == original && t.active != Some(true)),
+        TabClose::Failed if in_place(&last, target).is_none() => return TabClose::Changed(last),
+        TabClose::Failed if switched(&last, target.id) => true,
+        TabClose::Failed if switched(&last, original) => return TabClose::Failed,
+        TabClose::Failed => return TabClose::Changed(last),
+        _ => false,
+    };
+    if !back {
+        return result;
+    }
+    ops.select(original);
+    let (restored, last) = wait_read(ops, limit, poll, |_, read| {
+        switched(read, original).then(|| read.clone())
+    });
+    match (result, restored) {
+        (TabClose::Closed(read), Some(after)) => {
+            TabClose::Closed(close_confirmed(target.id, &after).unwrap_or(read))
+        }
+        (TabClose::Failed, None) => TabClose::Changed(last),
+        (result, _) => result,
+    }
+}
+
+/// 每轮先等 `poll` 再回读，`check` 对这次回读给出结果即返回；自调用起过了 `limit` 仍没有时为 None。都带上最后一次
+/// 回读。
+fn wait_read<O: SelectOps, R>(
+    ops: &mut O,
+    limit: Duration,
+    poll: Duration,
+    mut check: impl FnMut(&mut O, &TabRead) -> Option<R>,
+) -> (Option<R>, TabRead) {
+    let deadline = ops.now() + limit;
+    loop {
+        ops.sleep(poll);
+        let read = ops.read();
+        if let Some(r) = check(ops, &read) {
+            return (Some(r), read);
+        }
+        if ops.now() >= deadline {
+            return (None, read);
+        }
     }
 }
 
@@ -803,6 +914,288 @@ mod tests {
         });
         assert_eq!(result, TabClose::Closed(left.clone()));
         assert_eq!(starts.len(), 2);
+    }
+
+    /// 回读时发生在浏览器里的变化：关掉某页（它是当前时浏览器改选剩下的第一页）、某页被点成当前、之后都读不了
+    /// （例如会话被换掉）。
+    #[derive(Clone, Copy)]
+    enum Event {
+        Drop(u64),
+        Pick(u64),
+        Lost,
+    }
+
+    /// 模拟的浏览器窗口：标签 1、2、3，`active` 为当前；第一次 `select` 在 `apply` 为真时生效，之后的在 `restore`
+    /// 为真时生效（模拟选不中、切不回去），关闭按 `outcome` 给出结论（"closed" 时关掉目标、浏览器改选 3；"gone"
+    /// 时窗口随之关闭）。每次回读耗时 10 ms，第 n 次回读前先发生 `script` 里排在 n 的变化。
+    struct FakeOps {
+        clock: Duration,
+        tabs: Vec<u64>,
+        active: u64,
+        control: bool,
+        outcome: &'static str,
+        apply: bool,
+        restore: bool,
+        script: Vec<(usize, Event)>,
+        reads: usize,
+        lost: bool,
+        selects: Vec<TabId>,
+        closes: usize,
+    }
+
+    impl FakeOps {
+        fn new(control: bool, outcome: &'static str, restore: bool) -> FakeOps {
+            FakeOps {
+                clock: Duration::ZERO,
+                tabs: vec![1, 2, 3],
+                active: 1,
+                control,
+                outcome,
+                apply: true,
+                restore,
+                script: Vec::new(),
+                reads: 0,
+                lost: false,
+                selects: Vec::new(),
+                closes: 0,
+            }
+        }
+
+        fn view(&self, active: u64) -> TabRead {
+            TabRead::Tabs(
+                self.tabs
+                    .iter()
+                    .map(|&i| t(i, "x", Some(i == active)))
+                    .collect(),
+            )
+        }
+    }
+
+    impl SelectOps for FakeOps {
+        type Control = ();
+
+        fn read(&mut self) -> TabRead {
+            self.clock += Duration::from_millis(10);
+            self.reads += 1;
+            for (n, event) in self.script.clone() {
+                if n != self.reads {
+                    continue;
+                }
+                match event {
+                    Event::Drop(i) => {
+                        self.tabs.retain(|&x| x != i);
+                        if self.active == i {
+                            self.active = self.tabs[0];
+                        }
+                    }
+                    Event::Pick(i) => self.active = i,
+                    Event::Lost => self.lost = true,
+                }
+            }
+            if self.lost {
+                TabRead::Unreadable
+            } else {
+                self.view(self.active)
+            }
+        }
+
+        fn select(&mut self, id: TabId) {
+            let applies = if self.selects.is_empty() {
+                self.apply
+            } else {
+                self.restore
+            };
+            if applies {
+                self.active = id.0;
+            }
+            self.selects.push(id);
+        }
+
+        fn control(&mut self, id: TabId) -> Option<()> {
+            (self.control && self.active == id.0).then_some(())
+        }
+
+        fn close(&mut self, (): ()) -> TabClose {
+            self.closes += 1;
+            match self.outcome {
+                "closed" => {
+                    self.tabs.retain(|&i| i != 2);
+                    self.active = 3;
+                    TabClose::Closed(self.view(3))
+                }
+                "gone" => TabClose::Closed(TabRead::Gone),
+                "failed" => TabClose::Failed,
+                // 关闭期间当前标签换成了第 3 页，关闭没生效。
+                "picked3" => {
+                    self.active = 3;
+                    TabClose::Failed
+                }
+                // 关闭期间当前标签换回了第 1 页，关闭没生效。
+                "picked1" => {
+                    self.active = 1;
+                    TabClose::Failed
+                }
+                "blocked" => TabClose::Blocked,
+                _ => TabClose::Unsure,
+            }
+        }
+
+        fn now(&self) -> Duration {
+            self.clock
+        }
+
+        fn sleep(&mut self, d: Duration) {
+            self.clock += d;
+        }
+    }
+
+    fn run_selected(ops: &mut FakeOps) -> TabClose {
+        let ms = Duration::from_millis;
+        let count = ops.tabs.len();
+        close_selected(ops, &target(2, 1, count, false), TabId(1), ms(1000), ms(50))
+    }
+
+    #[test]
+    fn close_selected_closes_then_restores_original() {
+        let mut ops = FakeOps::new(true, "closed", true);
+        let result = run_selected(&mut ops);
+        assert_eq!(ops.selects, vec![TabId(2), TabId(1)]);
+        assert_eq!(ops.closes, 1);
+        // 结论用切回之后的回读：原来的当前标签 1 已是当前，目标 2 已不在。
+        assert_eq!(
+            result,
+            TabClose::Closed(TabRead::Tabs(vec![
+                t(1, "x", Some(true)),
+                t(3, "x", Some(false))
+            ]))
+        );
+        assert!(ops.clock < Duration::from_millis(500), "{:?}", ops.clock);
+    }
+
+    #[test]
+    fn close_selected_without_control_restores_and_fails() {
+        let mut ops = FakeOps::new(false, "closed", true);
+        assert_eq!(run_selected(&mut ops), TabClose::Failed);
+        assert_eq!(ops.selects, vec![TabId(2), TabId(1)]);
+        assert_eq!(ops.closes, 0);
+        assert!(ops.clock >= Duration::from_millis(1000), "{:?}", ops.clock);
+    }
+
+    #[test]
+    fn close_selected_dialog_or_unsure_does_not_restore() {
+        for (outcome, want) in [("blocked", TabClose::Blocked), ("unsure", TabClose::Unsure)] {
+            let mut ops = FakeOps::new(true, outcome, true);
+            assert_eq!(run_selected(&mut ops), want);
+            assert_eq!(ops.selects, vec![TabId(2)], "{outcome}");
+        }
+    }
+
+    #[test]
+    fn close_selected_failed_restores_original() {
+        let mut ops = FakeOps::new(true, "failed", true);
+        assert_eq!(run_selected(&mut ops), TabClose::Failed);
+        assert_eq!(ops.selects, vec![TabId(2), TabId(1)]);
+    }
+
+    #[test]
+    fn close_selected_failed_after_pick_does_not_restore() {
+        // 按下关闭控件后没关掉，期间当前标签换成了别的：按关闭后的回读决定，不把当前标签再切走。换成第 3 页时
+        // 按已变化交回这次回读；已经回到原来的第 1 页时按没关掉结束。两种都不再选。
+        let mut ops = FakeOps::new(true, "picked3", true);
+        let result = run_selected(&mut ops);
+        assert_eq!(result, TabClose::Changed(ops.view(3)));
+        assert_eq!(ops.selects, vec![TabId(2)]);
+        let mut ops = FakeOps::new(true, "picked1", true);
+        assert_eq!(run_selected(&mut ops), TabClose::Failed);
+        assert_eq!(ops.selects, vec![TabId(2)]);
+    }
+
+    #[test]
+    fn close_selected_last_left_is_changed_without_close() {
+        // 两页 1、2，1 为当前；选中 2 后 1 被关掉，回读只剩 2：不按关闭（那会连窗口一起关掉），交回这次回读。
+        let mut ops = FakeOps::new(true, "closed", true);
+        ops.tabs = vec![1, 2];
+        ops.script = vec![(1, Event::Drop(1))];
+        assert_eq!(
+            run_selected(&mut ops),
+            TabClose::Changed(TabRead::Tabs(vec![t(2, "x", Some(true))]))
+        );
+        assert_eq!(ops.closes, 0);
+        assert_eq!(ops.selects, vec![TabId(2)]);
+    }
+
+    #[test]
+    fn close_selected_other_pick_is_changed_without_restore() {
+        // 选中 2 后没有关闭控件，等待期间当前标签换成了 3：不切回 1，按已变化交回最后一次回读。
+        let mut ops = FakeOps::new(false, "closed", true);
+        ops.script = vec![(3, Event::Pick(3))];
+        let result = run_selected(&mut ops);
+        assert_eq!(result, TabClose::Changed(ops.view(3)));
+        assert_eq!(ops.selects, vec![TabId(2)]);
+    }
+
+    #[test]
+    fn close_selected_target_gone_is_changed() {
+        // 等待期间目标 2 自己没了：交回这次回读让列表跟上，不切回。
+        let mut ops = FakeOps::new(false, "closed", true);
+        ops.script = vec![(2, Event::Drop(2))];
+        assert_eq!(
+            run_selected(&mut ops),
+            TabClose::Changed(TabRead::Tabs(vec![
+                t(1, "x", Some(true)),
+                t(3, "x", Some(false))
+            ]))
+        );
+        assert_eq!(ops.selects, vec![TabId(2)]);
+    }
+
+    #[test]
+    fn close_selected_unreadable_does_not_restore() {
+        // 选中后回读一直读不了（例如会话被换掉）：不凭记下的旧元素切回，交回读不了。
+        let mut ops = FakeOps::new(false, "closed", true);
+        ops.script = vec![(1, Event::Lost)];
+        assert_eq!(
+            run_selected(&mut ops),
+            TabClose::Changed(TabRead::Unreadable)
+        );
+        assert_eq!(ops.selects, vec![TabId(2)]);
+    }
+
+    #[test]
+    fn close_selected_selection_not_applied_fails_without_restore() {
+        // 选中没有生效，原来的 1 仍是当前：浏览器没被改动，按没关掉结束，不再切回。
+        let mut ops = FakeOps::new(false, "closed", true);
+        ops.apply = false;
+        assert_eq!(run_selected(&mut ops), TabClose::Failed);
+        assert_eq!(ops.selects, vec![TabId(2)]);
+    }
+
+    #[test]
+    fn close_selected_window_gone_skips_restore() {
+        // 关掉后窗口也没了：没有可切回的标签，不再选、不再等。
+        let mut ops = FakeOps::new(true, "gone", true);
+        assert_eq!(run_selected(&mut ops), TabClose::Closed(TabRead::Gone));
+        assert_eq!(ops.selects, vec![TabId(2)]);
+        assert!(ops.clock < Duration::from_millis(500), "{:?}", ops.clock);
+    }
+
+    #[test]
+    fn close_selected_unconfirmed_restore() {
+        // 没关掉、也没能切回：列表与浏览器不一致，按已变化交回最后一次回读（目标 2 仍是当前）。
+        let mut ops = FakeOps::new(true, "failed", false);
+        let still = ops.view(2);
+        assert_eq!(run_selected(&mut ops), TabClose::Changed(still));
+        // 关掉了但没能切回：保留切回之前的回读（浏览器改选的 3 为当前）。
+        let mut ops = FakeOps::new(true, "closed", false);
+        let result = run_selected(&mut ops);
+        assert_eq!(
+            result,
+            TabClose::Closed(TabRead::Tabs(vec![
+                t(1, "x", Some(false)),
+                t(3, "x", Some(true))
+            ]))
+        );
+        assert!(ops.clock >= Duration::from_millis(1000), "{:?}", ops.clock);
     }
 
     #[test]

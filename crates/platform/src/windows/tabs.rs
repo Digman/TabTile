@@ -1,11 +1,12 @@
 //! 浏览器标签页的读取、切换与关闭（UI Automation）。
 //!
 //! 每个请求在自己新开的无窗口线程里初始化 MTA、创建 `CUIAutomation8` 并取 `IUIAutomation2`，UIA 元素不跨线程保存。
-//! 从窗口元素起用 ControlViewWalker 深度优先找标签栏（最深 12 层，不进网页文档与标签本身），容器为直接含 `TabItem`
-//! 子元素的 `Tab`；同一次遍历顺带收集类名为 `DialogClientView` 的确认框。标签在容器上用一次缓存请求取回名称、当前状态
-//! 与 `RuntimeId`；身份按会话号在 `TABLE` 里以完整 `RuntimeId` 比对发放。关闭、切换在同一线程里先预检读取，核实后
-//! 直接对这次读到的元素动手。异步版经 `event_loop::post_job` 投递结果；`tabs_begin` 与 `*_blocking` 只供测试驱动调用，
-//! 阻塞版开同样的线程并等待它结束。日志只写窗口号、身份、结果与耗时。
+//! 从窗口元素起用 ControlViewWalker 深度优先找标签栏（最深 12 层，不进网页文档与标签本身），标签为 `Tab` 容器子树里
+//! 按先序收集的 `TabItem`（垂直标签栏把标签放在容器内的滚动视图里）；同一次遍历顺带收集类名为 `DialogClientView` 的
+//! 确认框。标签的名称、当前状态与 `RuntimeId` 随遍历的缓存请求取回；身份按会话号在 `TABLE` 里以完整 `RuntimeId`
+//! 比对发放。关闭、切换在同一线程里先预检读取，核实后直接对这次读到的元素动手。异步版经 `event_loop::post_job` 投递
+//! 结果；`tabs_begin` 与 `*_blocking` 只供测试驱动调用，阻塞版开同样的线程并等待它结束。日志只写窗口号、身份、结果与
+//! 耗时。
 
 use std::cell::Cell;
 use std::sync::Mutex;
@@ -13,8 +14,9 @@ use std::time::{Duration, Instant};
 
 use tabtile_core::repeat::WindowKey;
 use tabtile_core::switcher::{
-    Browser, DialogCheck, MEMORY_LABELS, TabClose, TabInfo, TabRead, TabRef, TabTable, TabTarget,
-    checked, clean_tab_title, poll_close, preflight, switch_index, switched,
+    Browser, DialogCheck, MEMORY_LABELS, SelectOps, TabClose, TabId, TabInfo, TabRead, TabRef,
+    TabTable, TabTarget, checked, clean_tab_title, close_selected, poll_close, preflight,
+    switch_index, switched,
 };
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{
@@ -43,6 +45,9 @@ use crate::{Event, TabClosedData, TabsReadData};
 
 /// 遍历的最大深度（窗口为第 0 层）。
 const MAX_DEPTH: usize = 12;
+/// 在标签栏容器里找标签的最大层数（容器的子元素为第 1 层）；垂直标签栏的标签在容器下第 4、7 层（实测 Chrome、
+/// Edge）。
+const STRIP_DEPTH: usize = 10;
 /// 一次读取（含建立 UIA 对象）的总预算。
 const READ_BUDGET: Duration = Duration::from_millis(350);
 /// 单次跨进程 UIA 调用的超时上限。
@@ -90,12 +95,15 @@ trait Tree {
     fn class_name(&self, e: &Self::Elem) -> Result<String, Fail>;
 }
 
-/// 标签栏容器的查找结果。
+/// 标签栏容器的查找结果：没有、恰好一个（带其标签元素，按先序）、多于一个。
 enum Strip<E> {
     None,
-    One(E),
+    One(Vec<E>),
     Many,
 }
+
+/// 遍历时所在的标签栏容器：在已见容器里的下标，与容器内元素的层数上限；不在容器里为 None。
+type InStrip = Option<(usize, usize)>;
 
 /// 一次遍历的结果：标签栏容器与见到的确认框。
 struct Found<E> {
@@ -103,18 +111,25 @@ struct Found<E> {
     dialogs: Vec<E>,
 }
 
-/// 从窗口 `root` 起深度优先遍历（第 12 层的元素仍取子元素，更深不再进入；不进入 `Document`、`TabItem`、网页区域容器
-/// 与界面网页视图的子树）：
-/// 直接含 `TabItem` 子元素的 `Tab` 为标签栏容器，类名为 `DialogClientView` 的元素为确认框。
+/// 从窗口 `root` 起深度优先遍历：遇到 `Tab` 时把它当作标签栏容器，按先序收集它子树里的 `TabItem`（穿过窗格、滚动
+/// 视图与嵌套的 `Tab`；垂直标签栏把标签放在容器内的滚动视图里），收集到标签的为标签栏；类名为 `DialogClientView` 的
+/// 元素为确认框。容器之外第 12 层的元素仍取子元素、更深不再进入，容器之内只按相对容器的层数 `STRIP_DEPTH` 限制；
+/// 都不进入 `Document`、`TabItem`、网页区域容器与界面网页视图的子树。
 ///
 /// # Errors
 /// 任何一步读取失败（含预算用完）时整次失败，不当作“没有容器”。
 fn scan<T: Tree>(t: &T, root: &T::Elem) -> Result<Found<T::Elem>, Fail> {
-    let mut containers = Vec::new();
+    let mut strips: Vec<Vec<T::Elem>> = Vec::new();
     let mut dialogs = Vec::new();
-    let mut stack = vec![(root.clone(), 0)];
-    while let Some((e, depth)) = stack.pop() {
-        let mut items = false;
+    // 待访问的元素：层数、所在容器，以及是否为容器里的标签（出栈时收集，保持先序）。
+    let mut stack: Vec<(T::Elem, usize, InStrip, bool)> = vec![(root.clone(), 0, None, false)];
+    while let Some((e, depth, inside, item)) = stack.pop() {
+        if item {
+            if let Some((s, _)) = inside {
+                strips[s].push(e);
+            }
+            continue;
+        }
         let mut next = Vec::new();
         for k in t.children(&e)? {
             let kind = t.control_type(&k)?;
@@ -123,24 +138,35 @@ fn scan<T: Tree>(t: &T, root: &T::Elem) -> Result<Found<T::Elem>, Fail> {
                 dialogs.push(k.clone());
             }
             if kind == UIA_TabItemControlTypeId {
-                items = true;
-            } else if kind != UIA_DocumentControlTypeId
-                && class != WEB_CONTENTS_CLASS
-                && !WEB_VIEW_MARKS.iter().any(|m| class.contains(m))
-                && depth < MAX_DEPTH
-            {
-                next.push((k, depth + 1));
+                if inside.is_some() {
+                    next.push((k, depth + 1, inside, true));
+                }
+                continue;
             }
-        }
-        if items && t.control_type(&e)? == UIA_TabControlTypeId {
-            containers.push(e);
+            if kind == UIA_DocumentControlTypeId
+                || class == WEB_CONTENTS_CLASS
+                || WEB_VIEW_MARKS.iter().any(|m| class.contains(m))
+            {
+                continue;
+            }
+            let at = match inside {
+                Some((_, limit)) if depth + 1 < limit => inside,
+                None if depth < MAX_DEPTH && kind == UIA_TabControlTypeId => {
+                    strips.push(Vec::new());
+                    Some((strips.len() - 1, depth + 1 + STRIP_DEPTH))
+                }
+                None if depth < MAX_DEPTH => None,
+                _ => continue,
+            };
+            next.push((k, depth + 1, at, false));
         }
         // 逆序压栈，按子元素顺序深度优先。
         stack.extend(next.into_iter().rev());
     }
-    let strip = match containers.len() {
-        0 => Strip::None,
-        1 => Strip::One(containers.remove(0)),
+    let mut found = strips.into_iter().filter(|tabs| !tabs.is_empty());
+    let strip = match (found.next(), found.next()) {
+        (None, _) => Strip::None,
+        (Some(tabs), None) => Strip::One(tabs),
         _ => Strip::Many,
     };
     Ok(Found { strip, dialogs })
@@ -234,11 +260,9 @@ enum Raw {
 /// 本线程的 UIA 对象、缓存请求与条件；每次跨进程调用前把两项超时设为 min(到 `deadline` 的剩余时间, 250 ms)。
 struct Uia {
     auto: IUIAutomation2,
-    /// 遍历用：元素与它在控件视图里的直接子元素，各带控件类型、类名（展开一个元素只要一次跨进程调用）。
+    /// 遍历用：元素与它在控件视图里的直接子元素，各带控件类型、类名，以及读标签用的名称、是否当前、`RuntimeId`
+    /// （展开一个元素只要一次跨进程调用，标签的属性随遍历取回）。
     walk: IUIAutomationCacheRequest,
-    /// 读标签用：名称、是否当前、`RuntimeId`。
-    tabs: IUIAutomationCacheRequest,
-    tab_items: IUIAutomationCondition,
     buttons: IUIAutomationCondition,
     deadline: Cell<Instant>,
 }
@@ -253,23 +277,24 @@ impl Uia {
             let walk = auto.CreateCacheRequest().ok()?;
             walk.SetTreeScope(TreeScope(TreeScope_Element.0 | TreeScope_Children.0))
                 .ok()?;
-            walk.AddProperty(UIA_ControlTypePropertyId).ok()?;
-            walk.AddProperty(UIA_ClassNamePropertyId).ok()?;
-            let tabs = auto.CreateCacheRequest().ok()?;
-            tabs.AddProperty(UIA_NamePropertyId).ok()?;
-            tabs.AddProperty(UIA_SelectionItemIsSelectedPropertyId)
+            for id in [
+                UIA_ControlTypePropertyId,
+                UIA_ClassNamePropertyId,
+                UIA_NamePropertyId,
+                UIA_SelectionItemIsSelectedPropertyId,
+                UIA_RuntimeIdPropertyId,
+            ] {
+                walk.AddProperty(id).ok()?;
+            }
+            let buttons = auto
+                .CreatePropertyCondition(
+                    UIA_ControlTypePropertyId,
+                    &VARIANT::from(UIA_ButtonControlTypeId.0),
+                )
                 .ok()?;
-            tabs.AddProperty(UIA_RuntimeIdPropertyId).ok()?;
-            let kind = |id: UIA_CONTROLTYPE_ID| {
-                auto.CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(id.0))
-            };
-            let tab_items = kind(UIA_TabItemControlTypeId).ok()?;
-            let buttons = kind(UIA_ButtonControlTypeId).ok()?;
             Some(Uia {
                 auto,
                 walk,
-                tabs,
-                tab_items,
                 buttons,
                 deadline: Cell::new(deadline),
             })
@@ -334,19 +359,12 @@ impl Uia {
         Ok(Raw::Window(self.runtime_id(win)?, title))
     }
 
-    /// 在容器 `strip` 上用一次缓存请求取回全部标签：标题去掉内存用量后缀，当前状态读不到记 None，取不到
-    /// `RuntimeId` 为失败。
-    fn read_tabs(&self, strip: &IUIAutomationElement) -> Result<Raw, Fail> {
-        // SAFETY: 本线程的元素、条件与缓存请求；之后只读本进程里的缓存。
-        let items = self.call(|| unsafe {
-            strip.FindAllBuildCache(TreeScope_Children, &self.tab_items, &self.tabs)
-        })?;
-        // SAFETY: 读本进程里的元素数组与缓存属性。
+    /// 读遍历时缓存下来的标签属性：标题去掉内存用量后缀，当前状态读不到记 None，取不到 `RuntimeId` 为失败。
+    fn read_tabs(&self, items: Vec<IUIAutomationElement>) -> Result<Raw, Fail> {
+        // SAFETY: 读本进程里的缓存属性。
         unsafe {
-            let n = items.Length().map_err(|_| Fail::Error)?;
-            let mut tabs = Vec::with_capacity(usize::try_from(n).unwrap_or(0));
-            for i in 0..n {
-                let elem = items.GetElement(i).map_err(|_| Fail::Error)?;
+            let mut tabs = Vec::with_capacity(items.len());
+            for elem in items {
                 let name = elem.CachedName().map(|s| s.to_string()).unwrap_or_default();
                 let active = elem
                     .GetCachedPropertyValueEx(UIA_SelectionItemIsSelectedPropertyId, true)
@@ -480,7 +498,7 @@ fn pass(u: &Uia, hwnd: HWND) -> (Raw, Result<Vec<RuntimeId>, Fail>) {
     let raw = match found.strip {
         Strip::Many => Ok(Raw::Unreadable),
         Strip::None => u.window_item(&win),
-        Strip::One(strip) => u.read_tabs(&strip),
+        Strip::One(items) => u.read_tabs(items),
     };
     (raw.unwrap_or_else(|_| lost(hwnd)), dialogs)
 }
@@ -583,8 +601,9 @@ fn read_windows(token: u64, windows: Vec<WindowKey>, start: Instant) -> Vec<(Win
     reads
 }
 
-/// 关闭标签 `target`：预检（从 `start` 起算预算）核实后关掉 AutoSetFocus、按下这次读到的标签的关闭按钮，按回读与
-/// 确认框检查判定结果。
+/// 关闭标签 `target`：预检（从 `start` 起算预算）核实后关掉 AutoSetFocus（之后的选中、按下都不把浏览器带到前台），
+/// 按下这次读到的标签的关闭按钮，按回读与确认框检查判定结果。标签没有关闭按钮时：当前标签为没关掉；其他标签先选中
+/// 再关闭、然后切回原来的当前标签（见 `close_selected`）。
 fn close_with(token: u64, target: TabTarget, start: Instant) -> TabClose {
     let Some(u) = Uia::new(start + READ_BUDGET) else {
         return TabClose::Changed(TabRead::Unreadable);
@@ -595,30 +614,112 @@ fn close_with(token: u64, target: TabTarget, start: Instant) -> TabClose {
     if let Err(changed) = preflight(&fresh, &target) {
         return changed;
     }
-    let Some(button) = u.close_button(&elems[target.index]) else {
+    let TabRead::Tabs(tabs) = &fresh else {
         return TabClose::Changed(fresh);
     };
-    // 动作前的确认框没读全时按“没有”记：之后看到的任何确认框都算新出现（让出输入），不会误判为已关闭。
-    let before = dialogs.unwrap_or_default();
+    let button = u.close_button(&elems[target.index]);
+    let original = tabs.iter().find(|t| t.active == Some(true)).map(|t| t.id);
     // SAFETY: 本线程的 UIA 对象。
-    if unsafe { u.auto.SetAutoSetFocus(false) }.is_err() || !u.invoke(&button) {
+    if unsafe { u.auto.SetAutoSetFocus(false) }.is_err() {
         return TabClose::Failed;
     }
-    let start = Instant::now();
-    poll_close(
-        target.id,
-        CLOSE_DEADLINE,
-        POLL,
-        || start.elapsed(),
-        std::thread::sleep,
-        |limit| {
-            u.deadline
-                .set((Instant::now() + READ_BUDGET).min(start + limit));
-            let (raw, dialogs) = pass(&u, hwnd);
-            let (after, _) = identify(token, target.window, raw);
-            (after, dialog_check(&before, dialogs))
-        },
-    )
+    let mut ops = WinOps {
+        u: &u,
+        token,
+        window: target.window,
+        target: target.id,
+        hwnd,
+        elems: tabs.iter().map(|t| t.id).zip(elems).collect(),
+        dialogs,
+        start: Instant::now(),
+    };
+    match (button, original) {
+        (Some(button), _) => ops.close(button),
+        (None, Some(original)) if !target.active => {
+            log::info!("tabs: close {} select-first", target.window);
+            close_selected(&mut ops, &target, original, CLOSE_DEADLINE, POLL)
+        }
+        (None, _) => TabClose::Failed,
+    }
+}
+
+/// 一次关闭的平台操作（见 `SelectOps`）：UIA 对象、会话号、窗口与目标身份、窗口句柄、最近一次回读到的各标签元素
+/// （按身份）与确认框，以及起点。
+struct WinOps<'a> {
+    u: &'a Uia,
+    token: u64,
+    window: WindowKey,
+    target: TabId,
+    hwnd: HWND,
+    elems: Vec<(TabId, IUIAutomationElement)>,
+    dialogs: Result<Vec<RuntimeId>, Fail>,
+    start: Instant,
+}
+
+impl WinOps<'_> {
+    /// 最近一次回读里身份为 `id` 的标签元素。
+    fn elem(&self, id: TabId) -> Option<&IUIAutomationElement> {
+        self.elems.iter().find(|(i, _)| *i == id).map(|(_, e)| e)
+    }
+}
+
+impl SelectOps for WinOps<'_> {
+    /// 关闭按钮。
+    type Control = IUIAutomationElement;
+
+    fn read(&mut self) -> TabRead {
+        self.u.deadline.set(Instant::now() + READ_BUDGET);
+        let (raw, dialogs) = pass(self.u, self.hwnd);
+        let (read, elems) = identify(self.token, self.window, raw);
+        if let TabRead::Tabs(tabs) = &read {
+            self.elems = tabs.iter().map(|t| t.id).zip(elems).collect();
+        }
+        self.dialogs = dialogs;
+        read
+    }
+
+    fn select(&mut self, id: TabId) {
+        if let Some(e) = self.elem(id) {
+            self.u.select(e);
+        }
+    }
+
+    fn control(&mut self, id: TabId) -> Option<IUIAutomationElement> {
+        self.u.deadline.set(Instant::now() + READ_BUDGET);
+        self.u.close_button(self.elem(id)?)
+    }
+
+    fn close(&mut self, button: IUIAutomationElement) -> TabClose {
+        // 动作前的确认框没读全时按“没有”记：之后看到的任何确认框都算新出现（让出输入），不会误判为已关闭。
+        let before = std::mem::replace(&mut self.dialogs, Ok(Vec::new())).unwrap_or_default();
+        if !self.u.invoke(&button) {
+            return TabClose::Failed;
+        }
+        let start = Instant::now();
+        poll_close(
+            self.target,
+            CLOSE_DEADLINE,
+            POLL,
+            || start.elapsed(),
+            std::thread::sleep,
+            |limit| {
+                self.u
+                    .deadline
+                    .set((Instant::now() + READ_BUDGET).min(start + limit));
+                let (raw, dialogs) = pass(self.u, self.hwnd);
+                let (after, _) = identify(self.token, self.window, raw);
+                (after, dialog_check(&before, dialogs))
+            },
+        )
+    }
+
+    fn now(&self) -> Duration {
+        self.start.elapsed()
+    }
+
+    fn sleep(&mut self, d: Duration) {
+        std::thread::sleep(d);
+    }
 }
 
 /// 切到标签 `tab`：预检（从 `start` 起算预算）按身份找到它，`select` 时选中这次读到的标签，回读确认它已是当前。
@@ -808,6 +909,70 @@ mod tests {
             tab
         }
 
+        /// 容器 `strip` 下直接的标签。
+        fn items(&self, strip: usize) -> Vec<usize> {
+            self.nodes[strip]
+                .kids
+                .iter()
+                .copied()
+                .filter(|k| self.nodes[*k].kind == UIA_TabItemControlTypeId)
+                .collect()
+        }
+
+        /// 在 `parent` 下加 `n` 个标签，只有第一个（当前）带关闭按钮（垂直标签栏）。
+        fn vertical_items(&mut self, parent: usize, n: usize) -> Vec<usize> {
+            (0..n)
+                .map(|i| {
+                    let item = self.push(parent, UIA_TabItemControlTypeId, "");
+                    if i == 0 {
+                        self.push(item, UIA_ButtonControlTypeId, "");
+                    }
+                    item
+                })
+                .collect()
+        }
+
+        /// Edge 垂直形（实测）：`W>Pane×4>Tab>Pane>Pane[EdgeTabStrip]>Tab>Pane[ScrollView]>Pane[Viewport]>Pane>标签`，
+        /// 网页区域与标签栏是兄弟。
+        fn edge_vertical(n: usize) -> (Fake, Vec<usize>) {
+            let mut f = Fake::window();
+            let view = f.panes(0, 4);
+            f.push(view, UIA_PaneControlTypeId, "MultiContentsView");
+            let outer = f.push(view, UIA_TabControlTypeId, "EdgeVerticalTabContainerView");
+            let bg = f.push(outer, UIA_PaneControlTypeId, "ContentsBackgroundView");
+            let top = f.push(bg, UIA_PaneControlTypeId, "View");
+            f.push(top, UIA_ButtonControlTypeId, "");
+            let strip = f.push(bg, UIA_PaneControlTypeId, "EdgeTabStrip");
+            let inner = f.push(strip, UIA_TabControlTypeId, "EdgeTabContainerImpl");
+            let scroll = f.push(inner, UIA_PaneControlTypeId, "ScrollView");
+            let port = f.push(scroll, UIA_PaneControlTypeId, "ScrollView::Viewport");
+            let list = f.push(port, UIA_PaneControlTypeId, "View");
+            let items = f.vertical_items(list, n);
+            f.push(scroll, UIA_PaneControlTypeId, "ScrollView::Viewport");
+            f.push(bg, UIA_ButtonControlTypeId, "EdgeNewTabButton");
+            (f, items)
+        }
+
+        /// Chrome 垂直形（实测）：`W>Pane×6>Tab[TabStripView]>Pane[ScrollView]>Pane[Viewport]>Pane[固定标签]`，
+        /// 另一个 `Pane[ScrollView]>Pane[Viewport]>Pane[其余标签]>标签`。
+        fn chrome_vertical(pinned: usize, n: usize) -> (Fake, Vec<usize>) {
+            let mut f = Fake::window();
+            let region = f.panes(0, 6);
+            let strip = f.push(region, UIA_TabControlTypeId, "TabStripView");
+            let mut items = Vec::new();
+            for (class, count) in [
+                ("PinnedTabContainerView", pinned),
+                ("UnpinnedTabContainerView", n),
+            ] {
+                let scroll = f.push(strip, UIA_PaneControlTypeId, "ScrollView");
+                let port = f.push(scroll, UIA_PaneControlTypeId, "ScrollView::Viewport");
+                let list = f.push(port, UIA_PaneControlTypeId, class);
+                items.extend(f.vertical_items(list, count));
+                f.push(scroll, UIA_PaneControlTypeId, "ScrollView::Viewport");
+            }
+            (f, items)
+        }
+
         fn expanded(&self, id: usize) -> bool {
             self.expanded.borrow().contains(&id)
         }
@@ -834,9 +999,9 @@ mod tests {
         }
     }
 
-    fn strip_of(f: &Fake) -> Option<usize> {
+    fn strip_of(f: &Fake) -> Option<Vec<usize>> {
         match scan(f, &0).ok()?.strip {
-            Strip::One(c) => Some(c),
+            Strip::One(tabs) => Some(tabs),
             _ => None,
         }
     }
@@ -896,23 +1061,23 @@ mod tests {
         let doc = chrome.push(0, UIA_DocumentControlTypeId, "");
         let inner = chrome.panes(doc, 1);
         chrome.strip(inner, 2);
-        assert_eq!(strip_of(&chrome), Some(tab));
+        assert_eq!(strip_of(&chrome), Some(chrome.items(tab)));
         assert!(!chrome.expanded(doc), "不进入 Document 子树");
         let item = chrome.nodes[tab].kids[0];
         assert!(!chrome.expanded(item), "不进入标签的子树");
 
-        // Edge：Tab>Pane>Tab>TabItem，只有内层直接含标签。
+        // Edge：Tab>Pane>Tab>TabItem，外层容器收集到内层的标签。
         let mut edge = Fake::window();
         let outer = edge.push(0, UIA_TabControlTypeId, "");
         let pane = edge.push(outer, UIA_PaneControlTypeId, "EdgeTabStrip");
         let inner = edge.strip(pane, 2);
-        assert_eq!(strip_of(&edge), Some(inner));
+        assert_eq!(strip_of(&edge), Some(edge.items(inner)));
 
         // 第 12 层的容器能找到；第 13 层不再深入。
         let mut deep = Fake::window();
         let at11 = deep.panes(0, 11);
         let c12 = deep.strip(at11, 1);
-        assert_eq!(strip_of(&deep), Some(c12));
+        assert_eq!(strip_of(&deep), Some(deep.items(c12)));
         let mut deeper = Fake::window();
         let at12 = deeper.panes(0, 12);
         let c13 = deeper.strip(at12, 1);
@@ -929,6 +1094,62 @@ mod tests {
         let p = many.panes(0, 1);
         many.strip(p, 1);
         assert!(matches!(scan(&many, &0).map(|f| f.strip), Ok(Strip::Many)));
+    }
+
+    #[test]
+    fn walk_finds_vertical_tabs() {
+        let (f, items) = Fake::edge_vertical(30);
+        assert_eq!(items.len(), 30);
+        assert_eq!(strip_of(&f), Some(items.clone()));
+        assert!(!f.expanded(items[0]), "不进入标签的子树");
+        let (f, items) = Fake::chrome_vertical(0, 4);
+        assert_eq!(strip_of(&f), Some(items));
+        // 固定标签区在其余标签之前（实测结构），其中的标签排在前面。
+        let (f, items) = Fake::chrome_vertical(2, 3);
+        assert_eq!(items.len(), 5);
+        assert_eq!(strip_of(&f), Some(items));
+    }
+
+    #[test]
+    fn walk_tabs_in_document_order() {
+        // 放在嵌套分组里的标签与分组外的交错排列：按先序收集。
+        let mut f = Fake::window();
+        let strip = f.push(0, UIA_TabControlTypeId, "");
+        let a = f.vertical_items(strip, 1);
+        let group = f.push(strip, UIA_PaneControlTypeId, "");
+        let b = f.vertical_items(group, 2);
+        let c = f.vertical_items(strip, 1);
+        assert_eq!(strip_of(&f), Some([a, b, c].concat()));
+    }
+
+    #[test]
+    fn walk_tabs_depth_limit_below_container() {
+        // 容器下第 STRIP_DEPTH 层的标签仍能找到，再深一层不再进入；容器在第 12 层时也按容器起算。
+        for (top, levels, found) in [
+            (1, STRIP_DEPTH, true),
+            (1, STRIP_DEPTH + 1, false),
+            (12, STRIP_DEPTH, true),
+        ] {
+            let mut f = Fake::window();
+            let at = f.panes(0, top - 1);
+            let strip = f.push(at, UIA_TabControlTypeId, "");
+            let list = f.panes(strip, levels - 1);
+            let items = f.vertical_items(list, 2);
+            assert_eq!(
+                strip_of(&f),
+                found.then_some(items),
+                "top={top} levels={levels}"
+            );
+        }
+        // 容器里的网页文档与网页视图同样不进入。
+        let mut f = Fake::window();
+        let strip = f.push(0, UIA_TabControlTypeId, "");
+        let doc = f.push(strip, UIA_DocumentControlTypeId, "");
+        f.vertical_items(doc, 2);
+        let web = f.push(strip, UIA_PaneControlTypeId, "WebUIToolbarWebView");
+        f.vertical_items(web, 2);
+        assert_eq!(strip_of(&f), None);
+        assert!(!f.expanded(doc) && !f.expanded(web));
     }
 
     #[test]
@@ -962,7 +1183,7 @@ mod tests {
         let inner = f.panes(contents, 1);
         f.strip(inner, 2);
         let strip = f.strip(view, 3);
-        assert_eq!(strip_of(&f), Some(strip));
+        assert_eq!(strip_of(&f), Some(f.items(strip)));
         assert!(!f.expanded(contents));
     }
 
@@ -976,7 +1197,7 @@ mod tests {
         let side = f.push(0, UIA_PaneControlTypeId, "PanelWebUIView");
         f.panes(side, 1);
         let strip = f.strip(toolbar, 2);
-        assert_eq!(strip_of(&f), Some(strip));
+        assert_eq!(strip_of(&f), Some(f.items(strip)));
         assert!(!f.expanded(toolbar_web));
         assert!(!f.expanded(side));
     }

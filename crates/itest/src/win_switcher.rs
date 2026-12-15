@@ -3085,24 +3085,41 @@ pub(crate) struct TabBrowser {
     profile: &'static str,
 }
 
-/// 按子命令参数选被测浏览器：`chrome`、`edge`；其他为 None。
-pub(crate) fn tab_app(name: Option<&str>) -> Option<TabBrowser> {
+/// 按子命令参数 `<chrome|edge> [--vertical]` 选被测浏览器；`--vertical` 改用打开了垂直标签栏的独立用户目录。
+///
+/// # Errors
+/// 浏览器未知或写不了垂直标签栏的偏好时返回说明。
+pub(crate) fn tab_app(args: &[String]) -> Result<TabBrowser, String> {
     use tabtile_platform::Browser;
-    match name? {
-        "chrome" => Some(TabBrowser {
+    let vertical = args.iter().any(|a| a == "--vertical");
+    let app = match args.first().map(String::as_str) {
+        Some("chrome") => TabBrowser {
             browser: Browser::Chrome,
             exe: r"C:\Program Files\Google\Chrome\Application\chrome.exe",
             file: "chrome.exe",
-            profile: "chrome-profile",
-        }),
-        "edge" => Some(TabBrowser {
+            profile: if vertical {
+                "chrome-vertical"
+            } else {
+                "chrome-profile"
+            },
+        },
+        Some("edge") => TabBrowser {
             browser: Browser::Edge,
             exe: r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
             file: "msedge.exe",
-            profile: "edge-profile",
-        }),
-        _ => None,
+            profile: if vertical {
+                "edge-vertical"
+            } else {
+                "edge-profile"
+            },
+        },
+        _ => return Err(format!("不支持的参数 {args:?}")),
+    };
+    if vertical {
+        crate::tab_smoke::seed_vertical(app.profile, app.browser)
+            .map_err(|e| format!("写垂直标签栏偏好失败 {e}"))?;
     }
+    Ok(app)
 }
 
 /// 快照里该浏览器的全部窗口键。
@@ -3495,23 +3512,20 @@ fn a11y_shot(app: TabBrowser, stage: &str, ours: &mut Vec<u64>) -> Option<Vec<bo
         return None;
     }
     std::thread::sleep(Duration::from_millis(1200));
+    // 截整个窗口：垂直标签栏占去左侧宽度，页面说明文字折行变多，五个开关会越过窗口上半部分。
     let full = window_rect(wc);
-    let top = tabtile_platform::Rect {
-        h: full.h / 2,
-        ..full
-    };
     if !is_front(wc) {
         out!("diag: a11y {stage} 前台已变，未截图");
         return None;
     }
     let path = crate::shot_dir().join(format!("tabs-a11y-{stage}.bmp"));
-    let px = capture(top);
-    let saved = save_bmp(&path.to_string_lossy(), top.w, top.h, &px).is_ok();
-    let modes = mode_boxes(&px, top.w as usize, top.h as usize);
+    let px = capture(full);
+    let saved = save_bmp(&path.to_string_lossy(), full.w, full.h, &px).is_ok();
+    let modes = mode_boxes(&px, full.w as usize, full.h as usize);
     out!(
         "diag: a11y {stage} saved={saved} {}x{} modes={modes:?}",
-        top.w,
-        top.h
+        full.w,
+        full.h
     );
     modes
 }
@@ -3562,14 +3576,17 @@ fn mode_boxes(px: &[[u8; 4]], w: usize, h: usize) -> Option<Vec<bool>> {
     (states.len() == 5).then_some(states)
 }
 
-/// `tabs-smoke <chrome|edge>` 子命令（Windows）：用独立的用户数据目录起一个只含测试窗口的浏览器实例，验证标签读取、
-/// 身份、切换、已变化、关后台窗口的页、关当前页、离开确认框、最后一页、40 页读取耗时，以及读取前后浏览器的
-/// Web accessibility 与 Extended properties 两项开关都保持关闭。每行结果为 `case:` 行，最后
+/// `tabs-smoke <chrome|edge> [--vertical]` 子命令（Windows）：用独立的用户数据目录起一个只含测试窗口的浏览器实例，
+/// 验证标签读取、身份、切换、已变化、关后台窗口的页、关当前页、离开确认框、最后一页、40 页读取耗时与关其中的后台页，
+/// 以及读取前后浏览器的 Web accessibility 与 Extended properties 两项开关都保持关闭。每行结果为 `case:` 行，最后
 /// 输出 `tabs-smoke: N ok, M fail`；无论成败都关闭本次打开的窗口，关不掉时结束这个测试实例。
 pub fn tabs_smoke(args: &[String]) -> bool {
-    let Some(app) = tab_app(args.first().map(String::as_str)) else {
-        out!("tabs-smoke: 未知浏览器 {:?}", args.first());
-        return false;
+    let app = match tab_app(args) {
+        Ok(app) => app,
+        Err(e) => {
+            out!("tabs-smoke: {e}");
+            return false;
+        }
     };
     harness::run(move || {
         let mut t = crate::tab_smoke::Tally::new();
@@ -3590,7 +3607,7 @@ pub fn tabs_smoke(args: &[String]) -> bool {
         }
         close_test_windows(&ours);
         out!("tabs-smoke: {} ok, {} fail", t.ok, t.fail);
-        t.fail == 0 && t.ok == 10
+        t.fail == 0 && t.ok == 11
     })
 }
 
@@ -3823,6 +3840,38 @@ fn tabs_cases(app: TabBrowser, t: &mut crate::tab_smoke::Tally, ours: &mut Vec<u
         "read-many",
         timed.iter().all(|&(n, ms)| n == 40 && ms < 350),
         format!("{} reads(tabs,ms)={timed:?}", tab_summary(&got)),
+    );
+
+    // close-many：40 页时后台页窄到不显示关闭按钮（垂直标签栏也只有当前页有），关第 20 页（它是当前页时关第 19 页）：
+    // 先选中再关、切回原当前页。Chrome 横向时每页太窄，实测连当前页、选中后的目标也不显示关闭按钮，预期为没关掉、
+    // 身份与当前页都不变。前台变化只记录不判定。
+    let closable =
+        !(app.browser == tabtile_platform::Browser::Chrome && !app.profile.ends_with("-vertical"));
+    let (before, _) = read_tabs_of(app, m);
+    let Some(target) = single_active(&before)
+        .map(|i| if i == 19 { 18 } else { 19 })
+        .and_then(|i| tab_target(m, &before, i))
+    else {
+        t.check(
+            "close-many",
+            false,
+            format!("没有唯一的当前页 {}", tab_summary(&before)),
+        );
+        return;
+    };
+    let front_before = is_front(key_hwnd(m));
+    let (r, took) = close_tab_now(app, target);
+    let front_after = is_front(key_hwnd(m));
+    let (left, _) = read_tabs_of(app, m);
+    t.check(
+        "close-many",
+        crate::tab_smoke::many_closed(closable, &before, target.id, &r, &left),
+        format!(
+            "closable={closable} {} {} ms left={} front {front_before}->{front_after}",
+            close_name(&r),
+            took.as_millis(),
+            tab_summary(&left)
+        ),
     );
 }
 

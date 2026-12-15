@@ -1,6 +1,7 @@
 //! 浏览器标签页的读取、切换与关闭（辅助功能）。
 //!
-//! 在窗口的辅助功能树里广度优先找标签栏（最深 12 层，不进网页与滚动区域），标签为容器的 `AXRadioButton` 子元素；
+//! 在窗口的辅助功能树里广度优先找标签栏（最深 12 层，不进网页与滚动区域），标签为容器子树里按先序收集的
+//! `AXRadioButton`（垂直标签栏把标签放在容器内的滚动区域里）；
 //! 身份按会话号在 `TABLE` 里以 `CFEqual` 比对发放。关闭、切换在同一后台线程里先预检读取，核实后直接对这次读到的
 //! 元素动手。异步版在主线程取窗口元素、后台线程执行、经主队列投递结果；`tabs_begin` 与 `*_blocking` 只供测试驱动
 //! 在主线程调用。日志只写窗口号、身份、结果与耗时。
@@ -14,8 +15,9 @@ use objc2_application_services::{AXError, AXUIElement};
 use objc2_core_foundation::{CFArray, CFBoolean, CFNumber, CFRetained, CFString, CFType};
 use tabtile_core::repeat::WindowKey;
 use tabtile_core::switcher::{
-    Browser, DialogCheck, MEMORY_LABELS, TabClose, TabInfo, TabRead, TabRef, TabTable, TabTarget,
-    checked, clean_tab_title, poll_close, preflight, switch_index, switched,
+    Browser, DialogCheck, MEMORY_LABELS, SelectOps, TabClose, TabId, TabInfo, TabRead, TabRef,
+    TabTable, TabTarget, checked, clean_tab_title, close_selected, poll_close, preflight,
+    switch_index, switched,
 };
 
 use super::windows::{self, SendElem};
@@ -24,6 +26,9 @@ use crate::{Event, TabClosedData, TabsReadData};
 
 /// 遍历的最大深度（窗口为第 0 层）。
 const MAX_DEPTH: usize = 12;
+/// 在标签栏容器里找标签的最大层数（容器的子元素为第 1 层）；垂直标签栏的标签在容器下第 6、7 层（实测 Chrome、
+/// Edge）。
+const STRIP_DEPTH: usize = 10;
 /// 一次读取（列表读取、预检、每轮回读）的总预算。
 const READ_BUDGET: Duration = Duration::from_millis(350);
 /// 单次辅助功能调用的超时上限。
@@ -118,8 +123,9 @@ fn container_role<T: Tree>(t: &T, e: &T::Elem, role: &str, browser: Browser) -> 
     })
 }
 
-/// 在窗口 `window` 里广度优先找浏览器 `browser` 的标签栏容器：容器须为该浏览器的容器角色、且直接子元素里有
-/// `AXRadioButton`。不进入 `AXWebArea`、`AXScrollArea` 与标签本身的子树，第 12 层的子元素不再深入。
+/// 在窗口 `window` 里广度优先找浏览器 `browser` 的标签栏容器：遇到该浏览器容器角色的元素时，在它的子树里收集标签
+/// （见 `strip_tabs`），收集到标签的为标签栏，容器的子树不再另行遍历。容器之外不进入 `AXWebArea`、`AXScrollArea` 与
+/// 标签本身的子树，第 12 层的元素不再展开。
 ///
 /// # Errors
 /// 任何一次调用失败（含预算用完）都返回失败，不当作“没有容器”；只有窗口本身失效时为 `Fail::Invalid`。
@@ -128,33 +134,46 @@ fn find_strip<T: Tree>(t: &T, window: &T::Elem, browser: Browser) -> Result<Stri
     let mut found = None;
     let mut queue = VecDeque::from([(window.clone(), String::new(), 0)]);
     while let Some((e, role, depth)) = queue.pop_front() {
+        if depth > 0 && container_role(t, &e, &role, browser).map_err(nested)? {
+            let mut tabs = Vec::new();
+            strip_tabs(t, &e, 1, &mut tabs).map_err(nested)?;
+            if !tabs.is_empty() && found.replace(tabs).is_some() {
+                return Ok(Strip::Many);
+            }
+            continue;
+        }
+        if depth == MAX_DEPTH {
+            continue;
+        }
         let own = |f: Fail| if depth == 0 { f } else { nested(f) };
-        let kids = t.elements(&e, "AXChildren").map_err(own)?;
-        let mut roles = Vec::with_capacity(kids.len());
-        for k in &kids {
-            roles.push(t.text(k, "AXRole").map_err(nested)?.unwrap_or_default());
-        }
-        let tabs: Vec<_> = kids
-            .iter()
-            .zip(&roles)
-            .filter(|(_, r)| *r == "AXRadioButton")
-            .map(|(k, _)| k.clone())
-            .collect();
-        if !tabs.is_empty()
-            && container_role(t, &e, &role, browser).map_err(own)?
-            && found.replace(tabs).is_some()
-        {
-            return Ok(Strip::Many);
-        }
-        if depth < MAX_DEPTH {
-            for (k, r) in kids.into_iter().zip(roles) {
-                if !matches!(r.as_str(), "AXWebArea" | "AXScrollArea" | "AXRadioButton") {
-                    queue.push_back((k, r, depth + 1));
-                }
+        for k in t.elements(&e, "AXChildren").map_err(own)? {
+            let r = t.text(&k, "AXRole").map_err(nested)?.unwrap_or_default();
+            if !matches!(r.as_str(), "AXWebArea" | "AXScrollArea" | "AXRadioButton") {
+                queue.push_back((k, r, depth + 1));
             }
         }
     }
     Ok(found.map_or(Strip::None, Strip::One))
+}
+
+/// 在标签栏容器里按先序收集标签（`AXRadioButton`），`level` 为 `e` 的子元素所在层（容器的子元素为第 1 层）：穿过
+/// 分组与滚动区域（垂直标签栏把标签放在滚动区域里；放在嵌套分组里的标签按出现顺序与分组外的交错），不进入
+/// `AXWebArea` 与标签本身，第 `STRIP_DEPTH` 层的元素不再展开。
+fn strip_tabs<T: Tree>(
+    t: &T,
+    e: &T::Elem,
+    level: usize,
+    tabs: &mut Vec<T::Elem>,
+) -> Result<(), Fail> {
+    for k in t.elements(e, "AXChildren")? {
+        match t.text(&k, "AXRole")?.as_deref() {
+            Some("AXRadioButton") => tabs.push(k),
+            Some("AXWebArea") => {}
+            _ if level < STRIP_DEPTH => strip_tabs(t, &k, level + 1, tabs)?,
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 /// 读取窗口 `window` 的标签。`listing` 为真时是列表读取：子角色不是 `AXStandardWindow` 的窗口不列出；关闭、切换对
@@ -447,7 +466,8 @@ fn read_windows(
     reads
 }
 
-/// 关闭标签 `target`（窗口元素 `win`）：预检核实后对这次读到的标签动手，按回读与确认框检查判定结果。
+/// 关闭标签 `target`（窗口元素 `win`）：预检核实后对这次读到的标签动手，按回读与确认框检查判定结果。标签没有关闭
+/// 控件时：当前标签为没关掉；其他标签先选中再关闭、然后切回原来的当前标签（见 `close_selected`）。
 fn close_with(token: u64, browser: Browser, target: TabTarget, win: Option<SendElem>) -> TabClose {
     let Some(win) = win else {
         return TabClose::Changed(TabRead::Unreadable);
@@ -457,40 +477,119 @@ fn close_with(token: u64, browser: Browser, target: TabTarget, win: Option<SendE
     if let Err(changed) = preflight(&fresh, &target) {
         return changed;
     }
-    let tab = &elems[target.index];
-    let Some(control) = close_control(&ax, tab, browser) else {
+    let TabRead::Tabs(tabs) = &fresh else {
         return TabClose::Changed(fresh);
     };
     let Some(pid) = ax::pid(&win.0) else {
         return TabClose::Changed(fresh);
     };
-    // SAFETY: 为窗口所属进程创建应用元素。
-    let app = SendElem(unsafe { AXUIElement::new_application(pid) });
-    let same = |a: &SendElem, b: &SendElem| a.0 == b.0;
-    // 动作前的确认框没读全时按“没有”记：之后看到的任何确认框都算新出现（让出输入），不会误判为已关闭。
-    let before = dialogs(&ax, &app).unwrap_or_default();
-    let code = match &control {
-        Control::Press(button) => act(&button.0, "AXPress"),
-        Control::Action(name) => act(&tab.0, name),
+    let tab = elems[target.index].clone();
+    let control = close_control(&ax, &tab, browser);
+    let original = tabs.iter().find(|t| t.active == Some(true)).map(|t| t.id);
+    let mut ops = MacOps {
+        token,
+        browser,
+        window: target.window,
+        target: target.id,
+        win,
+        // SAFETY: 为窗口所属进程创建应用元素。
+        app: SendElem(unsafe { AXUIElement::new_application(pid) }),
+        elems: tabs.iter().map(|t| t.id).zip(elems).collect(),
+        start: Instant::now(),
     };
-    if matches!(code, AXError::ActionUnsupported | AXError::IllegalArgument) {
-        return TabClose::Failed;
+    match (control, original) {
+        (Some(control), _) => ops.close((control, tab)),
+        (None, Some(original)) if !target.active => {
+            log::info!("tabs: close {} select-first", target.window);
+            close_selected(&mut ops, &target, original, CLOSE_DEADLINE, POLL)
+        }
+        (None, _) => TabClose::Failed,
     }
-    let start = Instant::now();
-    poll_close(
-        target.id,
-        CLOSE_DEADLINE,
-        POLL,
-        || start.elapsed(),
-        std::thread::sleep,
-        |limit| {
-            let ax = Ax {
-                deadline: (Instant::now() + READ_BUDGET).min(start + limit),
-            };
-            let (after, _) = identify(token, target.window, read_window(&ax, &win, browser, false));
-            (after, dialog_check(&before, dialogs(&ax, &app), same))
-        },
-    )
+}
+
+/// 一次关闭的平台操作（见 `SelectOps`）：会话号、浏览器、窗口与目标身份、窗口与应用元素、最近一次回读到的各标签
+/// 元素（按身份）与起点。
+struct MacOps {
+    token: u64,
+    browser: Browser,
+    window: WindowKey,
+    target: TabId,
+    win: SendElem,
+    app: SendElem,
+    elems: Vec<(TabId, SendElem)>,
+    start: Instant,
+}
+
+impl MacOps {
+    /// 最近一次回读里身份为 `id` 的标签元素。
+    fn elem(&self, id: TabId) -> Option<SendElem> {
+        self.elems
+            .iter()
+            .find(|(i, _)| *i == id)
+            .map(|(_, e)| e.clone())
+    }
+}
+
+impl SelectOps for MacOps {
+    /// 关闭控件与它所属的标签元素（自定义动作要对标签执行）。
+    type Control = (Control<SendElem>, SendElem);
+
+    fn read(&mut self) -> TabRead {
+        let raw = read_window(&Ax::new(READ_BUDGET), &self.win, self.browser, false);
+        let (read, elems) = identify(self.token, self.window, raw);
+        if let TabRead::Tabs(tabs) = &read {
+            self.elems = tabs.iter().map(|t| t.id).zip(elems).collect();
+        }
+        read
+    }
+
+    fn select(&mut self, id: TabId) {
+        if let Some(e) = self.elem(id) {
+            act(&e.0, "AXPress");
+        }
+    }
+
+    fn control(&mut self, id: TabId) -> Option<Self::Control> {
+        let tab = self.elem(id)?;
+        close_control(&Ax::new(READ_BUDGET), &tab, self.browser).map(|c| (c, tab))
+    }
+
+    fn close(&mut self, (control, tab): Self::Control) -> TabClose {
+        let same = |a: &SendElem, b: &SendElem| a.0 == b.0;
+        // 动作前的确认框没读全时按“没有”记：之后看到的任何确认框都算新出现（让出输入），不会误判为已关闭。
+        let before = dialogs(&Ax::new(READ_BUDGET), &self.app).unwrap_or_default();
+        let code = match &control {
+            Control::Press(button) => act(&button.0, "AXPress"),
+            Control::Action(name) => act(&tab.0, name),
+        };
+        if matches!(code, AXError::ActionUnsupported | AXError::IllegalArgument) {
+            return TabClose::Failed;
+        }
+        let start = Instant::now();
+        poll_close(
+            self.target,
+            CLOSE_DEADLINE,
+            POLL,
+            || start.elapsed(),
+            std::thread::sleep,
+            |limit| {
+                let ax = Ax {
+                    deadline: (Instant::now() + READ_BUDGET).min(start + limit),
+                };
+                let raw = read_window(&ax, &self.win, self.browser, false);
+                let (after, _) = identify(self.token, self.window, raw);
+                (after, dialog_check(&before, dialogs(&ax, &self.app), same))
+            },
+        )
+    }
+
+    fn now(&self) -> Duration {
+        self.start.elapsed()
+    }
+
+    fn sleep(&mut self, d: Duration) {
+        std::thread::sleep(d);
+    }
 }
 
 /// 切到标签 `tab`（窗口元素 `win`）：预检按身份找到它，`select` 时按下这次读到的标签，回读确认它已是当前。
@@ -775,6 +874,54 @@ mod tests {
             (f, w)
         }
 
+        /// 垂直标签栏里只有当前标签（第一个）带关闭按钮。
+        fn vertical_tabs(&mut self, parent: usize, n: usize) -> Vec<usize> {
+            let tabs = self.tabs(parent, n);
+            for t in &tabs[1..] {
+                self.nodes[*t].kids.clear();
+            }
+            tabs
+        }
+
+        /// Chrome 垂直形（实测 158）：`W>AXGroup×5>AXTabGroup>AXGroup>AXGroup>AXScrollArea(固定标签区)、
+        /// AXScrollArea>AXGroup>AXGroup>标签`，标签栏里另有折叠、新建等按钮。
+        fn chrome_vertical(n: usize) -> (Fake, usize) {
+            let (mut f, w) = Fake::window("AXStandardWindow");
+            let g = f.groups(w, 5);
+            let strip = f.push(Some(g), "AXTabGroup", "");
+            let top = f.push(Some(strip), "AXGroup", "");
+            f.push(Some(top), "AXButton", "");
+            let body = f.push(Some(strip), "AXGroup", "");
+            f.push(Some(body), "AXGroup", "");
+            let lists = f.push(Some(body), "AXGroup", "");
+            let pinned = f.push(Some(lists), "AXScrollArea", "");
+            f.groups(pinned, 2);
+            let unpinned = f.push(Some(lists), "AXScrollArea", "");
+            let inner = f.groups(unpinned, 2);
+            f.vertical_tabs(inner, n);
+            f.push(Some(unpinned), "AXGroup", "");
+            f.push(Some(strip), "AXSlider", "");
+            (f, w)
+        }
+
+        /// Edge 垂直形（实测 159）：`W>AXGroup×4>AXTabGroup>AXGroup>AXGroup>AXTabGroup>AXScrollArea>AXGroup>AXGroup>
+        /// 标签`，标签位于窗口下第 12 层。
+        fn edge_vertical(n: usize) -> (Fake, usize) {
+            let (mut f, w) = Fake::window("AXStandardWindow");
+            let g = f.groups(w, 4);
+            let outer = f.push(Some(g), "AXTabGroup", "");
+            let pane = f.push(Some(outer), "AXGroup", "");
+            let top = f.push(Some(pane), "AXGroup", "");
+            f.push(Some(top), "AXPopUpButton", "");
+            let mid = f.push(Some(pane), "AXGroup", "");
+            let inner = f.push(Some(mid), "AXTabGroup", "");
+            let scroll = f.push(Some(inner), "AXScrollArea", "");
+            let list = f.groups(scroll, 2);
+            f.vertical_tabs(list, n);
+            f.push(Some(pane), "AXButton", "");
+            (f, w)
+        }
+
         /// Safari 形：`W>AXOpaqueProviderGroup/AXOpaqueProviderList`，标签没有子按钮。
         fn safari(n: usize) -> (Fake, usize) {
             let (mut f, w) = Fake::window("AXStandardWindow");
@@ -856,6 +1003,55 @@ mod tests {
         // Safari 只认 AXOpaqueProviderGroup/AXOpaqueProviderList。
         let (f, w) = Fake::chrome(3);
         assert_eq!(strip_len(&f, w, Browser::Safari), None);
+    }
+
+    #[test]
+    fn strip_search_finds_vertical_tabs() {
+        let (f, w) = Fake::chrome_vertical(4);
+        assert_eq!(strip_len(&f, w, Browser::Chrome), Some(4));
+        let (f, w) = Fake::edge_vertical(30);
+        assert_eq!(strip_len(&f, w, Browser::Edge), Some(30));
+        match read_window(&f, &w, Browser::Edge, true) {
+            Raw::Tabs(tabs) => {
+                assert_eq!(tabs.len(), 30);
+                assert_eq!(tabs[0].2, Some(true));
+                assert!(tabs[1..].iter().all(|t| t.2 == Some(false)));
+            }
+            other => panic!("应读到标签：{other:?}"),
+        }
+    }
+
+    #[test]
+    fn strip_tabs_in_document_order() {
+        // 放在嵌套分组里的标签与分组外的交错排列：按先序收集。
+        let (mut f, w) = Fake::window("AXStandardWindow");
+        let strip = f.push(Some(w), "AXTabGroup", "");
+        let a = f.tabs(strip, 1)[0];
+        let group = f.push(Some(strip), "AXGroup", "");
+        let b = f.tabs(group, 2);
+        let c = f.tabs(strip, 1)[0];
+        match find_strip(&f, &w, Browser::Chrome) {
+            Ok(Strip::One(tabs)) => assert_eq!(tabs, vec![a, b[0], b[1], c]),
+            other => panic!("应找到一个标签栏：{other:?}"),
+        }
+    }
+
+    #[test]
+    fn strip_tabs_depth_limit_below_container() {
+        // 标签栏容器下第 STRIP_DEPTH 层的标签仍能找到，再深一层不再进入；网页区域里的单选按钮不算标签。
+        for (levels, found) in [(STRIP_DEPTH, Some(2)), (STRIP_DEPTH + 1, None)] {
+            let (mut f, w) = Fake::window("AXStandardWindow");
+            let strip = f.push(Some(w), "AXTabGroup", "");
+            let g = f.groups(strip, levels - 1);
+            f.tabs(g, 2);
+            assert_eq!(strip_len(&f, w, Browser::Chrome), found, "levels={levels}");
+        }
+        let (mut f, w) = Fake::window("AXStandardWindow");
+        let strip = f.push(Some(w), "AXTabGroup", "");
+        let web = f.push(Some(strip), "AXWebArea", "");
+        f.tabs(web, 2);
+        assert_eq!(strip_len(&f, w, Browser::Chrome), None);
+        assert!(!f.visited.borrow().contains(&web));
     }
 
     #[test]

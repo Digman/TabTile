@@ -2431,26 +2431,47 @@ pub(crate) struct TabApp {
     profile: &'static str,
 }
 
-/// 按子命令参数选被测浏览器：`chrome`、`edge`、`safari`；其他为 None。
-pub(crate) fn tab_app(name: Option<&str>) -> Option<TabApp> {
+/// 按子命令参数 `<chrome|edge|safari> [--vertical]` 选被测浏览器；`--vertical`（只限 Chrome、Edge）改用打开了垂直
+/// 标签栏的独立用户目录。
+///
+/// # Errors
+/// 浏览器未知、Safari 带 `--vertical` 或写不了垂直标签栏的偏好时返回说明。
+pub(crate) fn tab_app(args: &[String]) -> Result<TabApp, String> {
     use tabtile_platform::Browser;
-    let (browser, bundle, name, profile) = match name? {
-        "chrome" => (
+    let vertical = args.iter().any(|a| a == "--vertical");
+    let (browser, bundle, name, profile) = match (args.first().map(String::as_str), vertical) {
+        (Some("chrome"), false) => (
             Browser::Chrome,
             "com.google.Chrome",
             "Google Chrome",
             "chrome-profile",
         ),
-        "edge" => (
+        (Some("chrome"), true) => (
+            Browser::Chrome,
+            "com.google.Chrome",
+            "Google Chrome",
+            "chrome-vertical",
+        ),
+        (Some("edge"), false) => (
             Browser::Edge,
             "com.microsoft.edgemac",
             "Microsoft Edge",
             "edge-profile",
         ),
-        "safari" => (Browser::Safari, "com.apple.Safari", "Safari", ""),
-        _ => return None,
+        (Some("edge"), true) => (
+            Browser::Edge,
+            "com.microsoft.edgemac",
+            "Microsoft Edge",
+            "edge-vertical",
+        ),
+        (Some("safari"), false) => (Browser::Safari, "com.apple.Safari", "Safari", ""),
+        _ => return Err(format!("不支持的参数 {args:?}")),
     };
-    Some(TabApp {
+    if vertical {
+        crate::tab_smoke::seed_vertical(profile, browser)
+            .map_err(|e| format!("写垂直标签栏偏好失败 {e}"))?;
+    }
+    Ok(TabApp {
         browser,
         bundle,
         name,
@@ -2815,12 +2836,16 @@ pub(crate) fn pause_process(pid: u32) -> Option<Paused> {
     stopped.then_some(Paused(pid))
 }
 
-/// `tabs-smoke <chrome|edge|safari>` 子命令：在自己打开的测试窗口里验证标签读取、身份、切换、关闭与离开确认。
-/// 每行结果为 `case:` 行，最后输出 `tabs-smoke: N ok, M fail`；无论成败都关闭本次打开的窗口。
+/// `tabs-smoke <chrome|edge|safari> [--vertical]` 子命令：在自己打开的测试窗口里验证标签读取、身份、切换、关闭、
+/// 离开确认与多页时关后台页（Safari 不跑最后这项）。每行结果为 `case:` 行，最后输出 `tabs-smoke: N ok, M fail`；
+/// 无论成败都关闭本次打开的窗口。
 pub fn tabs_smoke(args: &[String]) -> bool {
-    let Some(app) = tab_app(args.first().map(String::as_str)) else {
-        out!("tabs-smoke: 未知浏览器 {:?}", args.first());
-        return false;
+    let app = match tab_app(args) {
+        Ok(app) => app,
+        Err(e) => {
+            out!("tabs-smoke: {e}");
+            return false;
+        }
     };
     harness::run(move || {
         let mut t = Tally::new();
@@ -2849,7 +2874,12 @@ pub fn tabs_smoke(args: &[String]) -> bool {
             std::thread::sleep(Duration::from_millis(600));
         }
         out!("tabs-smoke: {} ok, {} fail", t.ok, t.fail);
-        t.fail == 0 && t.ok == 8
+        let want = if app.browser == tabtile_platform::Browser::Safari {
+            8
+        } else {
+            9
+        };
+        t.fail == 0 && t.ok == want
     })
 }
 
@@ -3048,6 +3078,56 @@ fn tabs_cases(app: TabApp, t: &mut Tally, ours: &mut Vec<u64>) {
             "close-last",
             matches!(r, TabClose::Closed(TabRead::Gone)),
             format!("{} {} ms", close_name(&r), took.as_millis()),
+        );
+
+        // close-many：30 页时后台页窄到不显示关闭按钮（垂直标签栏也只有当前页有），关第 20 页（它是当前页时关第
+        // 19 页）：先选中再关、切回原当前页，前台不变。Chrome 横向时每页太窄，实测连当前页、选中后的目标也不显示
+        // 关闭按钮，预期为没关掉、身份与当前页都不变。
+        let closable = !(app.browser == tabtile_platform::Browser::Chrome
+            && !app.profile.ends_with("-vertical"));
+        let known = known_windows(app);
+        let Some((_, m)) = open_tab_window(
+            app,
+            &chromium_args(app, &["tt-tab-3"; 30]),
+            &known,
+            |title| title.starts_with("tt-tab-3"),
+        ) else {
+            t.check("close-many", false, "30 页的测试窗口没有出现");
+            return;
+        };
+        ours.push(m);
+        let mut before = TabRead::Unreadable;
+        let full = harness::wait_until(Duration::from_secs(10), || {
+            (before, _) = read_tab_window(app, m);
+            tab_list(&before).len() == 30
+        });
+        let front_before = focused_key();
+        let Some(target) = single_active(&before)
+            .filter(|_| full)
+            .map(|i| if i == 19 { 18 } else { 19 })
+            .and_then(|i| tab_target(m, &before, i))
+        else {
+            t.check(
+                "close-many",
+                false,
+                format!("没读到 30 页或没有唯一的当前页 {}", tab_summary(&before)),
+            );
+            return;
+        };
+        let (r, took) = close_tab_now(app, target);
+        let (left, _) = read_tab_window(app, m);
+        let front_after = focused_key();
+        t.check(
+            "close-many",
+            crate::tab_smoke::many_closed(closable, &before, target.id, &r, &left)
+                && front_after == front_before,
+            format!(
+                "closable={closable} {} {} ms left={} same_front={}",
+                close_name(&r),
+                took.as_millis(),
+                tab_summary(&left),
+                front_after == front_before
+            ),
         );
     }
 }

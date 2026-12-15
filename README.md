@@ -10,7 +10,7 @@ TabTile arranges windows with keyboard shortcuts and switches between individual
 - **Built for macOS and Windows.** Both platforms share the core layout, switching, and settings experience: a universal build for Apple Silicon and Intel Macs, and native x64 and ARM64 builds for Windows. Default shortcuts follow each platform's conventions.
 - **Light on resources.** Written in Rust on native system APIs. In 10-minute idle tests of the release build in macOS and Windows 11 ARM64 virtual machines, the background process used less than 20 MB of memory and under 0.6 seconds of CPU time. Settings run in a separate process that exits when you close the window.
 - **Switch windows, not just apps.** The switcher lists windows on other desktops and in full-screen apps. Choose app icons, window thumbnails, or a title list, and set up several shortcuts, each with its own filters.
-- **Switch browser tabs too.** Press the "current app" switcher shortcut (⌘\` on macOS, Win+\` on Windows) in a browser to list the tabs of all its windows, then switch to a tab or close it with W. Works with Chrome, Edge, and Safari on macOS and with Chrome and Edge on Windows. Each switcher shortcut has its own **Show browser tabs** setting, on by default.
+- **Switch browser tabs too.** Press the "current app" switcher shortcut (⌘\` on macOS, Win+\` on Windows) in a browser to list the tabs of all its windows, then switch to a tab or close it with W. Works with Chrome, Edge, and Safari on macOS and with Chrome and Edge on Windows, including the vertical tab strips of Chrome and Edge. Each switcher shortcut has its own **Show browser tabs** setting, on by default.
 - **38 layout actions.** Halves, corners, thirds, fourths, sixths, maximize, center, grow and shrink, and move to an edge. For halves and corners, pressing the same shortcut again cycles the size through ½, ⅔, and ⅓; thirds and fourths step through positions.
 - **Send a window to any display.** Besides moving to the next or previous display, you can set a shortcut for "Move to Display N" to move the current window to that display, keeping its relative position and size. The Displays page in settings draws your displays as they are arranged and numbers them left to right, then top to bottom; while that page is open, each screen shows its number in large type in the top-left corner. These shortcuts are unassigned by default.
 - **Move and resize with the mouse.** Hold the modifier keys and move the mouse to move or resize the window under the pointer, without clicking.
@@ -59,11 +59,15 @@ Once TabTile is running, open Settings from the menu bar or system tray. If you 
 
 ## Browser tabs
 
-TabTile reads tabs through the system accessibility interfaces (Accessibility on macOS, UI Automation on Windows). It does not use browser extensions or remote debugging, it only looks at the tab strip and not at page content, and tab titles are not written to the logs. Known limitations:
+TabTile reads tabs through the system accessibility interfaces (Accessibility on macOS, UI Automation on Windows). It does not use browser extensions or remote debugging, it only looks at the tab strip and not at page content, and tab titles are not written to the logs.
+
+In vertical tab strips, and in horizontal ones crowded with tabs, background tabs have no close button. To close one of them, TabTile selects it first, closes it, and then switches back to the tab that was current. If the browser still shows no close button on the selected tab (Chrome's horizontal strip does this once tabs get very narrow), TabTile switches back and reports that it couldn't close the tab.
+
+Known limitations:
 
 - **Windows**: reading tabs turns on the browser's native accessibility support. Chrome and Edge then show **Native accessibility API support** as enabled on `chrome://accessibility` or `edge://accessibility`. UI Automation turns this on as soon as it touches a browser window. While reading, TabTile does not walk into the web content area.
 - When a window has more tabs than its tab strip can show, the browser only exposes the visible tabs. If the current tab is among them, the list lacks the hidden tabs without a notice; otherwise that window counts as unreadable and a notice is shown.
-- Pinned tabs are not recognized, so W closes a pinned background tab like any other tab.
+- Pinned tabs are not recognized. W tries to close them like any other tab; if the browser shows no close button on a pinned tab, TabTile reports that it couldn’t close the tab.
 - On macOS, tabs of windows on other desktops cannot be read, so those windows are not in the tab list.
 
 ## Uninstall and local data

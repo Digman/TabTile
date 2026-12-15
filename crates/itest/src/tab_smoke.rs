@@ -16,6 +16,29 @@ pub(crate) fn pages_dir() -> std::path::PathBuf {
     dir
 }
 
+/// 垂直标签栏用例的独立用户目录 `profile`（在测试页目录下）：还没有偏好文件时写入打开垂直标签栏的设置（Chrome 为
+/// `vertical_tabs.enabled`，Edge 为 `edge.vertical_tabs.opened`）；已有时不动，浏览器会保留这项设置。
+pub(crate) fn seed_vertical(
+    profile: &str,
+    browser: tabtile_platform::Browser,
+) -> std::io::Result<()> {
+    let pref = pages_dir()
+        .join(profile)
+        .join("Default")
+        .join("Preferences");
+    if pref.exists() {
+        return Ok(());
+    }
+    std::fs::create_dir_all(pages_dir().join(profile).join("Default"))?;
+    let body = match browser {
+        tabtile_platform::Browser::Edge => {
+            r#"{"edge":{"vertical_tabs":{"opened":true,"collapsed":false}}}"#
+        }
+        _ => r#"{"vertical_tabs":{"enabled":true,"collapsed_state":false}}"#,
+    };
+    std::fs::write(pref, body)
+}
+
 /// tabs-smoke 的结果行计数：每行既打印 `case:` 行，也计入通过数或失败数。
 pub(crate) struct Tally {
     cases: Cases,
@@ -85,6 +108,30 @@ pub(crate) fn tab_url(name: &str) -> String {
     } else {
         format!("file:///{path}")
     }
+}
+
+/// close-many 的判定：关闭后台标签 `target` 的结果 `r` 与关闭前后的读数 `before`、`left`。`closable`（选中后
+/// 会露出关闭控件）时要求已关闭、只少了目标、其余身份与顺序不变；否则要求没关掉、身份与顺序都不变。两种情况都要求
+/// 原来的当前页仍是当前。
+pub(crate) fn many_closed(
+    closable: bool,
+    before: &TabRead,
+    target: tabtile_platform::TabId,
+    r: &TabClose,
+    left: &TabRead,
+) -> bool {
+    let ids = |read: &TabRead| tab_list(read).iter().map(|t| t.id).collect::<Vec<_>>();
+    let active = |read: &TabRead| single_active(read).map(|i| tab_list(read)[i].id);
+    let mut want = ids(before);
+    if closable {
+        want.retain(|&id| id != target);
+    }
+    let result = if closable {
+        matches!(r, TabClose::Closed(_))
+    } else {
+        matches!(r, TabClose::Failed)
+    };
+    result && ids(left) == want && active(before).is_some() && active(left) == active(before)
 }
 
 /// 读数里的标签；不是标签列表时为空。
