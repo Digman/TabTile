@@ -3117,7 +3117,7 @@ fn browser_windows(app: TabBrowser) -> Vec<(u64, String)> {
         .collect()
 }
 
-/// 等浏览器出现一个不在 `known` 里、标题满足 `want` 的新窗口（10 秒）。
+/// 等浏览器出现一个不在 `known` 里、标题满足 `want` 的新窗口（10 秒），并把它摆到屏幕内的固定位置。
 fn wait_browser_window(app: TabBrowser, known: &[u64], want: impl Fn(&str) -> bool) -> Option<u64> {
     let mut found = None;
     harness::wait_until(Duration::from_secs(10), || {
@@ -3127,7 +3127,22 @@ fn wait_browser_window(app: TabBrowser, known: &[u64], want: impl Fn(&str) -> bo
             .map(|(k, _)| k);
         found.is_some()
     });
-    found
+    let w = found?;
+    // 用户目录会记住窗口位置并让新窗口逐次错开，多次运行后窗口会伸出屏幕；统一摆到屏幕内的固定位置。
+    use windows::Win32::UI::WindowsAndMessaging::{SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos};
+    // SAFETY: 只移动本次打开的测试窗口。
+    let _ = unsafe {
+        SetWindowPos(
+            key_hwnd(w),
+            None,
+            80,
+            40,
+            1000,
+            1000,
+            SWP_NOZORDER | SWP_NOACTIVATE,
+        )
+    };
+    Some(w)
 }
 
 /// 打开由测试页 `pages` 组成的新窗口，等标题以首页名开头的新窗口出现后记入 `ours`。
@@ -3267,7 +3282,7 @@ fn save_bmp(path: &str, w: i32, h: i32, px: &[[u8; 4]]) -> std::io::Result<()> {
     std::fs::write(path, out)
 }
 
-/// 新开一个窗口转到 `chrome://accessibility`（命令行打不开时核对前台后用键盘输入地址），把窗口上部 45%（全局辅助
+/// 新开一个窗口转到 `chrome://accessibility`（命令行打不开时核对前台后用键盘输入地址），把窗口上半部（全局辅助
 /// 功能开关所在）存为日志目录下的 `tabs-a11y-<stage>.bmp`，只截这一块、不截整屏，并识别其中的开关状态（见
 /// [`mode_boxes`]）；窗口留到收尾再关，以保持同一个浏览器实例。没能截图或识别时为 None。
 fn a11y_shot(app: TabBrowser, stage: &str, ours: &mut Vec<u64>) -> Option<Vec<bool>> {
@@ -3318,7 +3333,7 @@ fn a11y_shot(app: TabBrowser, stage: &str, ours: &mut Vec<u64>) -> Option<Vec<bo
     std::thread::sleep(Duration::from_millis(1200));
     let full = window_rect(wc);
     let top = tabtile_platform::Rect {
-        h: full.h * 45 / 100,
+        h: full.h / 2,
         ..full
     };
     if !is_front(wc) {
@@ -3658,7 +3673,8 @@ fn tabs_cases(app: TabBrowser, t: &mut crate::tab_smoke::Tally, ours: &mut Vec<u
 }
 
 /// blocked 行：选中并点击第 1 页取得用户激活后关它，应得 `Blocked`；前台为测试窗口或它弹出的确认框时按 Esc 取消，
-/// 标签仍在。点击前核对前台是测试窗口、Esc 前核对前台属于测试窗口，不符时这一行失败、不发输入。准备阶段失败时返回 false，调用方不再继续。
+/// 标签仍在。点击前核对前台是测试窗口、点击点在显示器工作区内且下方是测试窗口，Esc 前核对前台属于测试窗口，
+/// 不符时这一行失败、不发输入。准备阶段失败时返回 false，调用方不再继续。
 fn blocked_case(app: TabBrowser, t: &mut crate::tab_smoke::Tally, a: u64) -> bool {
     use crate::tab_smoke::{close_name, single_active, tab_list, tab_summary, tab_target};
     use tabtile_platform::TabClose;
@@ -3681,8 +3697,46 @@ fn blocked_case(app: TabBrowser, t: &mut crate::tab_smoke::Tally, a: u64) -> boo
         return false;
     }
     let r = window_rect(wa);
-    click_at(r.x + r.w / 2, r.y + r.h * 2 / 3);
+    let (x, y) = (r.x + r.w / 2, r.y + r.h * 2 / 3);
+    // 点击点必须在显示器工作区内、且下方的顶层窗口是测试窗口：窗口伸出屏幕时，
+    // 屏幕外的点会被夹到屏幕边缘（实测落到任务栏上，打开了其他应用）。
+    let (on_screen, under_class) = {
+        use windows::Win32::Foundation::POINT;
+        use windows::Win32::Graphics::Gdi::{
+            GetMonitorInfoW, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromPoint,
+        };
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GA_ROOT, GetAncestor, GetClassNameW, WindowFromPoint,
+        };
+        let pt = POINT { x, y };
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        let mut class = [0u16; 128];
+        // SAFETY: 只读查询点击点所在显示器的工作区、点下方的顶层窗口与类名，结构体与缓冲区有效。
+        unsafe {
+            let mon = MonitorFromPoint(pt, MONITOR_DEFAULTTONULL);
+            let in_work = !mon.is_invalid()
+                && GetMonitorInfoW(mon, &mut info).as_bool()
+                && (info.rcWork.left..info.rcWork.right).contains(&x)
+                && (info.rcWork.top..info.rcWork.bottom).contains(&y);
+            let root = GetAncestor(WindowFromPoint(pt), GA_ROOT);
+            let n = GetClassNameW(root, &mut class).max(0) as usize;
+            (in_work && root == wa, String::from_utf16_lossy(&class[..n]))
+        }
+    };
+    if !on_screen {
+        t.check(
+            "blocked",
+            false,
+            format!("点击点不在工作区内的测试窗口上，不点击 ({x},{y}) under_class={under_class} rect={r:?}"),
+        );
+        return false;
+    }
+    click_at(x, y);
     std::thread::sleep(Duration::from_millis(400));
+    let (after_click, after_click_class) = front_within(wa);
     let Some(target) = tab_target(a, &now, 0) else {
         t.check("blocked", false, "读不到第 1 页");
         return false;
@@ -3699,7 +3753,7 @@ fn blocked_case(app: TabBrowser, t: &mut crate::tab_smoke::Tally, a: u64) -> boo
         "blocked",
         matches!(res, TabClose::Blocked) && front_is_test && kept,
         format!(
-            "{} {} ms front_is_test={front_is_test} front_class={front_class} kept={kept}",
+            "{} {} ms click_front={after_click}/{after_click_class} front_is_test={front_is_test} front_class={front_class} kept={kept}",
             close_name(&res),
             took.as_millis()
         ),
