@@ -3606,16 +3606,32 @@ fn tabs_cases(app: TabBrowser, t: &mut crate::tab_smoke::Tally, ours: &mut Vec<u
         return;
     }
 
-    // close-last：只有一页的窗口关掉后窗口随之关闭。
+    // close-last：关掉窗口里唯一一页。Chrome 与用过的 Edge 用户目录会关掉窗口；Edge 新用户目录会换成一个新标签页，
+    // 平台只在原标签身份消失后才判“已关闭”，两种都算通过，前后标题写进日志。
     let (single, _) = read_tabs_of(app, b);
     let target = tab_target(b, &single, 0);
     let (r, took) = target.map_or((TabClose::Failed, Duration::ZERO), |x| {
         close_tab_now(app, x)
     });
+    let titles = |x: &TabRead| {
+        tab_list(x)
+            .iter()
+            .map(|y| y.title.clone())
+            .collect::<Vec<_>>()
+    };
+    let after_titles = match &r {
+        TabClose::Closed(x) => titles(x),
+        _ => Vec::new(),
+    };
     t.check(
         "close-last",
-        matches!(r, TabClose::Closed(TabRead::Gone)),
-        format!("{} {} ms", close_name(&r), took.as_millis()),
+        matches!(r, TabClose::Closed(_)),
+        format!(
+            "{} {} ms before={:?} after={after_titles:?}",
+            close_name(&r),
+            took.as_millis(),
+            titles(&single)
+        ),
     );
 
     // read-many：40 页的窗口在 350 ms 内读完（含建立 UIA 对象）。

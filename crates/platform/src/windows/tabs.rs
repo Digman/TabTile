@@ -55,7 +55,7 @@ const CLOSE_DEADLINE: Duration = Duration::from_millis(1000);
 const DIALOG_CLASS: &str = "DialogClientView";
 /// Chrome、Edge 网页区域容器的类名。
 const WEB_CONTENTS_CLASS: &str = "MultiContentsView";
-/// 浏览器界面里嵌入网页的视图的类名特征（如部分版本工具栏里的 `WebUIToolbarWebView`、侧边栏的网页视图）。
+/// 浏览器界面里嵌入网页的视图的类名特征（实测见到的是部分版本工具栏里的 `WebUIToolbarWebView`）。
 ///
 /// 取网页区域容器或这些视图下面的子元素，会让浏览器打开网页无障碍模式（Web accessibility 与 Extended properties，
 /// 有额外开销），所以遍历都不进入；标签栏与离开确认框都不在其中。
@@ -971,7 +971,8 @@ mod tests {
         let toolbar = f.panes(0, 3);
         let toolbar_web = f.push(toolbar, UIA_PaneControlTypeId, "WebUIToolbarWebView");
         f.panes(toolbar_web, 2);
-        let side = f.push(0, UIA_PaneControlTypeId, "SidePanelWebUIView");
+        // 假设的类名，只用来覆盖“含 WebUI”这条规则。
+        let side = f.push(0, UIA_PaneControlTypeId, "PanelWebUIView");
         f.panes(side, 1);
         let strip = f.strip(toolbar, 2);
         assert_eq!(strip_of(&f), Some(strip));
