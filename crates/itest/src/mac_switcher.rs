@@ -10,6 +10,10 @@ use tabtile_platform::{Snapshot, WindowRecord};
 
 use crate::harness::{self, on_main};
 use crate::mac::{HOST_APP_ID, launch_host, quit_hosts};
+use crate::tab_smoke::{
+    TAB_TOKEN, Tally, close_name, pages_dir, single_active, tab_list, tab_page, tab_summary,
+    tab_target, tab_url, write_tab_pages,
+};
 use crate::{Cases, out};
 
 /// 当前运行的测试宿主进程号。
@@ -2417,66 +2421,12 @@ fn window_at(x: i32, y: i32) -> String {
     "none".into()
 }
 
-/// tabs-smoke 的测试页目录。
-const TAB_PAGES: &str = "/tmp/tt-tab-smoke";
-/// tabs-smoke 驱动自己的会话号。
-const TAB_TOKEN: u64 = 9_000_001;
-
 /// 被测浏览器：标签读取用的种类、bundle id 与 `open -a` 用的应用名。
 #[derive(Clone, Copy)]
 struct TabApp {
     browser: tabtile_platform::Browser,
     bundle: &'static str,
     name: &'static str,
-}
-
-/// tabs-smoke 的结果行计数：每行既打印 `case:` 行，也计入通过数或失败数。
-struct Tally {
-    cases: Cases,
-    ok: u32,
-    fail: u32,
-}
-
-impl Tally {
-    fn check(&mut self, name: &str, pass: bool, detail: impl std::fmt::Display) {
-        self.cases.check(name, pass, detail);
-        if pass {
-            self.ok += 1;
-        } else {
-            self.fail += 1;
-        }
-    }
-}
-
-/// 写出测试页：第 1 页第一次离开时弹离开确认（之后不再弹，收尾关窗不受拦），第 2 页每 0.3 秒改标题。
-fn write_tab_pages() -> std::io::Result<()> {
-    std::fs::create_dir_all(TAB_PAGES)?;
-    let pages = [
-        (
-            "tt-tab-1",
-            r#"<h1 style="font-size:80px">tt-tab-1</h1><script>let asked=false;addEventListener("beforeunload",e=>{if(asked)return;asked=true;e.preventDefault();e.returnValue=""})</script>"#,
-        ),
-        (
-            "tt-tab-2",
-            r#"<h1>tt-tab-2</h1><script>let n=0;setInterval(()=>{document.title="tt-tab-2 "+(++n)},300)</script>"#,
-        ),
-        ("tt-tab-3", "<h1>tt-tab-3</h1>"),
-        ("tt-tab-4", "<h1>tt-tab-4</h1>"),
-        ("tt-tab-5", "<h1>tt-tab-5</h1>"),
-        ("tt-tab-a11y", "<h1>tt-tab-a11y</h1>"),
-    ];
-    for (name, body) in pages {
-        std::fs::write(
-            format!("{TAB_PAGES}/{name}.html"),
-            format!("<!doctype html><title>{name}</title>{body}"),
-        )?;
-    }
-    Ok(())
-}
-
-/// 测试页 `name` 的文件路径。
-fn tab_page(name: &str) -> String {
-    format!("{TAB_PAGES}/{name}.html")
 }
 
 /// 浏览器正在运行的进程号。
@@ -2541,7 +2491,7 @@ fn chromium_args(app: TabApp, pages: &[&str]) -> Vec<String> {
         "--args".to_owned(),
         "--new-window".to_owned(),
     ];
-    args.extend(pages.iter().map(|p| format!("file://{}", tab_page(p))));
+    args.extend(pages.iter().map(|p| tab_url(p)));
     args
 }
 
@@ -2633,51 +2583,6 @@ fn read_tab_window(app: TabApp, key: u64) -> (tabtile_platform::TabRead, Duratio
     })
 }
 
-/// 读数里的标签；不是标签列表时为空。
-fn tab_list(r: &tabtile_platform::TabRead) -> &[tabtile_platform::TabInfo] {
-    match r {
-        tabtile_platform::TabRead::Tabs(tabs) => tabs,
-        _ => &[],
-    }
-}
-
-/// 读数第 `index` 个标签作为关闭目标（按读数填标签数与是否当前）。
-fn tab_target(
-    window: u64,
-    r: &tabtile_platform::TabRead,
-    index: usize,
-) -> Option<tabtile_platform::TabTarget> {
-    let tabs = tab_list(r);
-    tabs.get(index).map(|t| tabtile_platform::TabTarget {
-        window,
-        id: t.id,
-        index,
-        count: tabs.len(),
-        active: t.active == Some(true),
-    })
-}
-
-/// 当前为真的标签下标（恰好一个时）。
-fn single_active(r: &tabtile_platform::TabRead) -> Option<usize> {
-    let tabs = tab_list(r);
-    let actives: Vec<usize> = (0..tabs.len())
-        .filter(|&i| tabs[i].active == Some(true))
-        .collect();
-    (actives.len() == 1 && tabs.iter().all(|t| t.active.is_some())).then(|| actives[0])
-}
-
-/// 读数的结果摘要（不含标题）。
-fn tab_summary(r: &tabtile_platform::TabRead) -> String {
-    match r {
-        tabtile_platform::TabRead::Tabs(t) => {
-            format!("tabs={} active={:?}", t.len(), single_active(r))
-        }
-        tabtile_platform::TabRead::Window(t) => format!("window id={}", t.id.0),
-        tabtile_platform::TabRead::Gone => "gone".to_owned(),
-        tabtile_platform::TabRead::Unreadable => "unreadable".to_owned(),
-    }
-}
-
 /// 在主线程阻塞关闭标签 `target`。
 fn close_tab_now(
     app: TabApp,
@@ -2688,18 +2593,6 @@ fn close_tab_now(
         let r = tabtile_platform::close_tab_blocking(TAB_TOKEN, app.browser, target);
         (r, start.elapsed())
     })
-}
-
-/// 关闭结果的名字（不含读数内容）。
-fn close_name(r: &tabtile_platform::TabClose) -> String {
-    use tabtile_platform::TabClose;
-    match r {
-        TabClose::Closed(read) => format!("closed({})", tab_summary(read)),
-        TabClose::Changed(read) => format!("changed({})", tab_summary(read)),
-        TabClose::Failed => "failed".to_owned(),
-        TabClose::Blocked => "blocked".to_owned(),
-        TabClose::Unsure => "unsure".to_owned(),
-    }
 }
 
 /// 在主线程把窗口 `key` 调到前台。
@@ -2735,11 +2628,7 @@ pub fn tabs_smoke(args: &[String]) -> bool {
         }
     };
     harness::run(move || {
-        let mut t = Tally {
-            cases: Cases::new(),
-            ok: 0,
-            fail: 0,
-        };
+        let mut t = Tally::new();
         let mut ours = Vec::new();
         if !on_main(|_| tabtile_platform::accessibility_trusted(true)) {
             t.check("accessibility", false, "未获得辅助功能权限");
@@ -3072,7 +2961,7 @@ fn chrome_fill_address(pid: i32, url: &'static str) -> bool {
 }
 
 /// Chrome：新开一个测试页窗口，经地址栏转到 `chrome://accessibility`（命令行不接受 chrome:// 地址），截取页面上部
-/// （全局辅助功能开关所在）存为 `TAB_PAGES/a11y-<stage>.png`，整窗截图随即删除（页面下方会列出所有标签页）；截完关掉
+/// （全局辅助功能开关所在）存为测试页目录下的 `a11y-<stage>.png`，整窗截图随即删除（页面下方会列出所有标签页）；截完关掉
 /// 该窗口。读取前后各截一次，供人工比对全局开关是否被打开。回车前核对焦点窗口是该测试窗口；未获屏幕录制权限时只输出提示。
 fn a11y_shot(app: TabApp, stage: &str, ours: &mut Vec<u64>) {
     if !on_main(|_| tabtile_platform::screen_capture_allowed()) {
@@ -3106,8 +2995,11 @@ fn a11y_shot(app: TabApp, stage: &str, ours: &mut Vec<u64>) {
         return;
     }
     std::thread::sleep(Duration::from_millis(1000));
-    let full = format!("{TAB_PAGES}/a11y-full.png");
-    let crop = format!("{TAB_PAGES}/a11y-{stage}.png");
+    let full = pages_dir().join("a11y-full.png").display().to_string();
+    let crop = pages_dir()
+        .join(format!("a11y-{stage}.png"))
+        .display()
+        .to_string();
     let shot = std::process::Command::new("/usr/sbin/screencapture")
         .args(["-x", "-o", "-l", &c.to_string(), &full])
         .status()

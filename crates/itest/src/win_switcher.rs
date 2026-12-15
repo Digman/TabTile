@@ -3074,3 +3074,619 @@ fn thumb_cases(c: &mut Cases, display: &tabtile_platform::Display) {
         None => c.check("dwm-partial-failure", false, "宿主没有启动"),
     }
 }
+
+/// 被测浏览器（Windows）：标签读取用的种类、可执行文件、快照里的应用文件名与独立用户数据目录名。
+#[derive(Clone, Copy)]
+struct TabBrowser {
+    browser: tabtile_platform::Browser,
+    exe: &'static str,
+    file: &'static str,
+    profile: &'static str,
+}
+
+/// 窗口键对应的句柄。
+fn key_hwnd(key: u64) -> HWND {
+    HWND(key as usize as *mut _)
+}
+
+/// 用测试页目录下的独立用户数据目录启动浏览器，在新窗口里打开 `urls`：与用户自己的浏览器实例互不影响。
+fn launch_browser(app: TabBrowser, urls: &[String]) -> bool {
+    std::process::Command::new(app.exe)
+        .arg(format!(
+            "--user-data-dir={}",
+            crate::tab_smoke::pages_dir().join(app.profile).display()
+        ))
+        .args([
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--new-window",
+        ])
+        .args(urls)
+        .spawn()
+        .is_ok()
+}
+
+/// 快照里该浏览器的全部窗口键与标题。
+fn browser_windows(app: TabBrowser) -> Vec<(u64, String)> {
+    snapshot()
+        .0
+        .windows
+        .iter()
+        .filter(|w| tabtile_core::switcher::app_matches(&w.app, app.file))
+        .map(|w| (w.key, w.title.clone()))
+        .collect()
+}
+
+/// 等浏览器出现一个不在 `known` 里、标题满足 `want` 的新窗口（10 秒）。
+fn wait_browser_window(app: TabBrowser, known: &[u64], want: impl Fn(&str) -> bool) -> Option<u64> {
+    let mut found = None;
+    harness::wait_until(Duration::from_secs(10), || {
+        found = browser_windows(app)
+            .into_iter()
+            .find(|(k, t)| !known.contains(k) && want(t))
+            .map(|(k, _)| k);
+        found.is_some()
+    });
+    found
+}
+
+/// 打开由测试页 `pages` 组成的新窗口，等标题以首页名开头的新窗口出现后记入 `ours`。
+fn open_tabs(app: TabBrowser, pages: &[&str], ours: &mut Vec<u64>) -> Option<u64> {
+    let known: Vec<u64> = browser_windows(app).into_iter().map(|(k, _)| k).collect();
+    let urls: Vec<String> = pages.iter().map(|p| crate::tab_smoke::tab_url(p)).collect();
+    let first = *pages.first()?;
+    if !launch_browser(app, &urls) {
+        return None;
+    }
+    let w = wait_browser_window(app, &known, |t| t.starts_with(first))?;
+    ours.push(w);
+    Some(w)
+}
+
+/// 阻塞读窗口 `key` 的标签（平台在自己的 MTA 线程里读），返回读数与耗时。
+fn read_tabs_of(app: TabBrowser, key: u64) -> (tabtile_platform::TabRead, Duration) {
+    let start = Instant::now();
+    let r = tabtile_platform::tabs_blocking(crate::tab_smoke::TAB_TOKEN, app.browser, key);
+    (r, start.elapsed())
+}
+
+/// 阻塞关闭标签 `target`，返回结果与耗时。
+fn close_tab_now(
+    app: TabBrowser,
+    target: tabtile_platform::TabTarget,
+) -> (tabtile_platform::TabClose, Duration) {
+    let start = Instant::now();
+    let r = tabtile_platform::close_tab_blocking(crate::tab_smoke::TAB_TOKEN, app.browser, target);
+    (r, start.elapsed())
+}
+
+/// 阻塞选中窗口 `window` 里身份为 `id` 的标签，返回是否已核实。
+fn select_tab_now(app: TabBrowser, window: u64, id: tabtile_platform::TabId) -> bool {
+    tabtile_platform::switch_tab_blocking(
+        crate::tab_smoke::TAB_TOKEN,
+        app.browser,
+        tabtile_platform::TabRef { window, id },
+        true,
+    )
+}
+
+/// 前台是窗口 `hwnd` 本身，或所属链的根为它的窗口（例如它弹出的确认框），返回是否成立与前台类名（诊断用）。
+fn front_within(hwnd: HWND) -> (bool, String) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GA_ROOTOWNER, GetAncestor, GetClassNameW, GetForegroundWindow,
+    };
+    let mut class = [0u16; 128];
+    // SAFETY: 只读查询前台窗口、其所属根窗口与类名，缓冲区有效。
+    unsafe {
+        let fg = GetForegroundWindow();
+        let n = GetClassNameW(fg, &mut class).max(0) as usize;
+        let ok = fg == hwnd || GetAncestor(fg, GA_ROOTOWNER) == hwnd;
+        (ok, String::from_utf16_lossy(&class[..n]))
+    }
+}
+
+/// 前台窗口在两个测试窗口中的代号：`A`、`B`，其余为 `other`。
+fn front_tag(a: u64, b: u64) -> &'static str {
+    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+    // SAFETY: 只读查询前台窗口。
+    let fg = unsafe { GetForegroundWindow() }.0 as usize as u64;
+    if fg == a {
+        "A"
+    } else if fg == b {
+        "B"
+    } else {
+        "other"
+    }
+}
+
+/// 窗口的可见外框（DWM 扩展边界，不含不可见的缩放边框；物理像素）。
+fn window_rect(hwnd: HWND) -> tabtile_platform::Rect {
+    use windows::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
+    let mut r = windows::Win32::Foundation::RECT::default();
+    // SAFETY: 只读查询窗口的可见边界，缓冲区大小与 RECT 一致。
+    let _ = unsafe {
+        DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            (&raw mut r).cast(),
+            size_of::<windows::Win32::Foundation::RECT>() as u32,
+        )
+    };
+    tabtile_platform::Rect {
+        x: r.left,
+        y: r.top,
+        w: r.right - r.left,
+        h: r.bottom - r.top,
+    }
+}
+
+/// 逐字注入 Unicode 文本（不经输入法）。
+fn type_text(text: &str) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::KEYEVENTF_UNICODE;
+    for unit in text.encode_utf16() {
+        for up in [false, true] {
+            let input = INPUT {
+                r#type: INPUT_KEYBOARD,
+                Anonymous: INPUT_0 {
+                    ki: KEYBDINPUT {
+                        wScan: unit,
+                        dwFlags: if up {
+                            KEYEVENTF_UNICODE | KEYEVENTF_KEYUP
+                        } else {
+                            KEYEVENTF_UNICODE
+                        },
+                        ..Default::default()
+                    },
+                },
+            };
+            // SAFETY: 有效的 INPUT 数组。
+            unsafe { SendInput(&[input], size_of::<INPUT>() as i32) };
+        }
+    }
+}
+
+/// 把按行排列（自上而下）的 BGRA 像素存为 32 位 BMP。
+fn save_bmp(path: &str, w: i32, h: i32, px: &[[u8; 4]]) -> std::io::Result<()> {
+    let data = u32::try_from(px.len() * 4).unwrap_or(0);
+    let mut out = Vec::with_capacity(54 + px.len() * 4);
+    out.extend_from_slice(b"BM");
+    out.extend_from_slice(&(54 + data).to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&54u32.to_le_bytes());
+    out.extend_from_slice(&40u32.to_le_bytes());
+    out.extend_from_slice(&w.to_le_bytes());
+    out.extend_from_slice(&(-h).to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&32u16.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&data.to_le_bytes());
+    out.extend_from_slice(&[0u8; 16]);
+    for p in px {
+        out.extend_from_slice(p);
+    }
+    std::fs::write(path, out)
+}
+
+/// 新开一个窗口转到 `chrome://accessibility`（命令行打不开时核对前台后用键盘输入地址），把窗口上部 45%（全局辅助
+/// 功能开关所在）存为日志目录下的 `tabs-a11y-<stage>.bmp`，只截这一块、不截整屏，并识别其中的开关状态（见
+/// [`mode_boxes`]）；窗口留到收尾再关，以保持同一个浏览器实例。没能截图或识别时为 None。
+fn a11y_shot(app: TabBrowser, stage: &str, ours: &mut Vec<u64>) -> Option<Vec<bool>> {
+    let known: Vec<u64> = browser_windows(app).into_iter().map(|(k, _)| k).collect();
+    if !launch_browser(app, &["chrome://accessibility".to_owned()]) {
+        out!("diag: a11y {stage} 启动失败");
+        return None;
+    }
+    let Some(c) = wait_browser_window(app, &known, |_| true) else {
+        out!("diag: a11y {stage} 窗口没有出现");
+        return None;
+    };
+    ours.push(c);
+    let wc = key_hwnd(c);
+    let titled = || {
+        browser_windows(app)
+            .iter()
+            .any(|(k, t)| *k == c && t.contains("ccessibility"))
+    };
+    if !harness::wait_until(Duration::from_secs(3), titled) {
+        if !front(wc) {
+            out!("diag: a11y {stage} 窗口未到前台，未输入地址");
+            return None;
+        }
+        keys(&[
+            (VK_CTRL, true),
+            (0x4C, true),
+            (0x4C, false),
+            (VK_CTRL, false),
+        ]);
+        std::thread::sleep(Duration::from_millis(300));
+        if !is_front(wc) {
+            out!("diag: a11y {stage} 前台已变，未输入地址");
+            return None;
+        }
+        type_text("chrome://accessibility");
+        keys(&[(0x0D, true), (0x0D, false)]);
+        if !harness::wait_until(Duration::from_secs(5), titled) {
+            out!("diag: a11y {stage} 页面没有打开");
+            return None;
+        }
+        out!("diag: a11y {stage} 经地址栏打开");
+    }
+    if !front(wc) {
+        out!("diag: a11y {stage} 窗口未到前台，未截图");
+        return None;
+    }
+    std::thread::sleep(Duration::from_millis(1200));
+    let full = window_rect(wc);
+    let top = tabtile_platform::Rect {
+        h: full.h * 45 / 100,
+        ..full
+    };
+    if !is_front(wc) {
+        out!("diag: a11y {stage} 前台已变，未截图");
+        return None;
+    }
+    let path = format!(r"\\Mac\xwlogs\tabs-a11y-{stage}.bmp");
+    let px = capture(top);
+    let saved = save_bmp(&path, top.w, top.h, &px).is_ok();
+    let modes = mode_boxes(&px, top.w as usize, top.h as usize);
+    out!(
+        "diag: a11y {stage} saved={saved} {}x{} modes={modes:?}",
+        top.w,
+        top.h
+    );
+    modes
+}
+
+/// 识别 accessibility 页面截图（自上而下的 BGRA 像素，宽 `w` 高 `h`）左半边的模式开关：复选框是带圆角的浅灰方框
+/// （四边亮度低于 215、左侧为白底），框内暗像素（低于 160）超过 8 个为已勾选。取同一列上自上而下的前五个框，依次为
+/// Native accessibility API support、Web accessibility、Text metrics、Extended properties、Screen reader；不足五个时为 None。
+fn mode_boxes(px: &[[u8; 4]], w: usize, h: usize) -> Option<Vec<bool>> {
+    let lum = |x: usize, y: usize| {
+        let [b, g, r, _] = px[y * w + x];
+        ((u16::from(b) + u16::from(g) + u16::from(r)) / 3) as u8
+    };
+    let edge = |x: usize, y: usize| lum(x, y) < 215;
+    let mut found: Vec<(usize, usize, bool)> = Vec::new();
+    for y in 1..h.saturating_sub(22) {
+        for x in 1..(w / 2).saturating_sub(22) {
+            if !edge(x, y) || edge(x, y - 1) || lum(x - 1, y) < 240 {
+                continue;
+            }
+            let side = (0..).take_while(|&i| y + i < h && edge(x, y + i)).count();
+            if !(9..=18).contains(&side) {
+                continue;
+            }
+            let width = (side - 2..=side + 2).find(|&d| {
+                x + d < w
+                    && (0..side).all(|i| edge(x + d, y + i))
+                    && (1..d).all(|j| edge(x + j, y - 1) && edge(x + j, y + side))
+            });
+            if let Some(d) = width {
+                let dark = (1..side - 1)
+                    .flat_map(|i| (2..d - 1).map(move |j| (i, j)))
+                    .filter(|&(i, j)| lum(x + j, y + i) < 160)
+                    .count();
+                found.push((x, y, dark > 8));
+            }
+        }
+    }
+    let column = found
+        .iter()
+        .map(|&(x, _, _)| x)
+        .max_by_key(|&x| found.iter().filter(|f| f.0 == x).count())?;
+    let states: Vec<bool> = found
+        .iter()
+        .filter(|f| f.0 == column)
+        .map(|f| f.2)
+        .take(5)
+        .collect();
+    (states.len() == 5).then_some(states)
+}
+
+/// `tabs-smoke <chrome|edge>` 子命令（Windows）：用独立的用户数据目录起一个只含测试窗口的浏览器实例，验证标签读取、
+/// 身份、切换、已变化、关后台窗口的页、关当前页、离开确认框、最后一页、40 页读取耗时，以及读取前后浏览器的
+/// Web accessibility 与 Extended properties 两项开关都保持关闭。每行结果为 `case:` 行，最后
+/// 输出 `tabs-smoke: N ok, M fail`；无论成败都关闭本次打开的窗口，关不掉时结束这个测试实例。
+pub fn tabs_smoke(args: &[String]) -> bool {
+    use tabtile_platform::Browser;
+    let app = match args.first().map(String::as_str) {
+        Some("chrome") => TabBrowser {
+            browser: Browser::Chrome,
+            exe: r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+            file: "chrome.exe",
+            profile: "chrome-profile",
+        },
+        Some("edge") => TabBrowser {
+            browser: Browser::Edge,
+            exe: r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+            file: "msedge.exe",
+            profile: "edge-profile",
+        },
+        other => {
+            out!("tabs-smoke: 未知浏览器 {other:?}");
+            return false;
+        }
+    };
+    harness::run(move || {
+        let mut t = crate::tab_smoke::Tally::new();
+        let mut ours = Vec::new();
+        if let Err(e) = crate::tab_smoke::write_tab_pages() {
+            t.check("pages", false, format!("写测试页失败 {e}"));
+        } else {
+            let before = a11y_shot(app, "before", &mut ours);
+            tabs_cases(app, &mut t, &mut ours);
+            let after = a11y_shot(app, "after", &mut ours);
+            // 只认 Web accessibility（第 2 项）与 Extended properties（第 4 项）保持关闭；Native 一项在 Windows 上读标签绕不开。
+            let web_off = |m: &Option<Vec<bool>>| m.as_ref().is_some_and(|m| !m[1] && !m[3]);
+            t.check(
+                "a11y",
+                web_off(&before) && web_off(&after),
+                format!("before={before:?} after={after:?}"),
+            );
+        }
+        close_test_windows(&ours);
+        out!("tabs-smoke: {} ok, {} fail", t.ok, t.fail);
+        t.fail == 0 && t.ok == 10
+    })
+}
+
+/// 关闭本次打开的窗口；1.5 秒后仍有剩下的（例如浏览器弹出“关闭全部标签页”确认），结束这些窗口所属的测试实例进程。
+fn close_test_windows(ours: &[u64]) {
+    use tabtile_platform::{ActionKey, ItemId};
+    for &key in ours {
+        on_main(move |_| {
+            let _ = tabtile_platform::perform(ActionKey::Close, &ItemId::Window(key));
+        });
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    let left = || {
+        let (s, _) = snapshot();
+        s.windows
+            .iter()
+            .filter(|w| ours.contains(&w.key))
+            .map(|w| w.pid)
+            .collect::<Vec<u32>>()
+    };
+    if harness::wait_until(Duration::from_millis(1500), || left().is_empty()) {
+        return;
+    }
+    let mut pids = left();
+    pids.sort_unstable();
+    pids.dedup();
+    out!(
+        "diag: {} 个测试窗口未关闭，结束测试实例进程 {pids:?}",
+        ours.len()
+    );
+    for pid in pids {
+        let _ = std::process::Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .output();
+    }
+    let gone = harness::wait_until(Duration::from_secs(3), || left().is_empty());
+    out!(
+        "diag: 测试窗口清理 {}",
+        if gone { "完成" } else { "仍有剩余" }
+    );
+}
+
+/// tabs-smoke 的各行；本次打开的窗口记入 `ours`，由调用方收尾关闭。
+fn tabs_cases(app: TabBrowser, t: &mut crate::tab_smoke::Tally, ours: &mut Vec<u64>) {
+    use crate::tab_smoke::{close_name, single_active, tab_list, tab_summary, tab_target};
+    use tabtile_platform::{TabClose, TabRead};
+    let names = ["tt-tab-1", "tt-tab-2", "tt-tab-3", "tt-tab-4"];
+    let Some(a) = open_tabs(app, &names, ours) else {
+        t.check("open", false, "测试窗口没有出现");
+        return;
+    };
+    out!("tabs-smoke: window={a}");
+    tabtile_platform::tabs_begin(crate::tab_smoke::TAB_TOKEN);
+    // 等 4 个页面都加载出标题；第一次读取的结果与耗时单独记一行（冷启动）。
+    let loaded = |r: &TabRead| {
+        let tabs = tab_list(r);
+        tabs.len() == 4 && tabs.iter().zip(names).all(|(x, n)| x.title.starts_with(n))
+    };
+    let mut first = TabRead::Unreadable;
+    let mut took = Duration::ZERO;
+    let mut reads = 0;
+    harness::wait_until(Duration::from_secs(8), || {
+        (first, took) = read_tabs_of(app, a);
+        reads += 1;
+        if reads == 1 {
+            out!(
+                "diag: first-read {} {} ms",
+                tab_summary(&first),
+                took.as_millis()
+            );
+        }
+        loaded(&first)
+    });
+    let tabs = tab_list(&first).to_vec();
+    t.check(
+        "read",
+        loaded(&first) && single_active(&first).is_some(),
+        format!(
+            "{} {} ms reads={reads}",
+            tab_summary(&first),
+            took.as_millis()
+        ),
+    );
+
+    // identity：等第 2 页改过标题（后台页的定时器可能被限流，最多等 3 秒）后重读，身份逐个不变。
+    let title2 = |r: &TabRead| tab_list(r).get(1).map(|x| x.title.clone());
+    let mut again = TabRead::Unreadable;
+    let retitled = harness::wait_until(Duration::from_secs(3), || {
+        (again, _) = read_tabs_of(app, a);
+        title2(&again).is_some() && title2(&again) != title2(&first)
+    });
+    let ids = |r: &TabRead| tab_list(r).iter().map(|x| x.id).collect::<Vec<_>>();
+    t.check(
+        "identity",
+        !tabs.is_empty() && retitled && ids(&again) == ids(&first),
+        format!("same={} retitled={retitled}", ids(&again) == ids(&first)),
+    );
+
+    // select：选第 3 个，回读它为当前。
+    let selected = tab_list(&again)
+        .get(2)
+        .is_some_and(|x| select_tab_now(app, a, x.id));
+    let (after, _) = read_tabs_of(app, a);
+    t.check(
+        "select",
+        selected && single_active(&after) == Some(2),
+        format!("switched={selected} {}", tab_summary(&after)),
+    );
+
+    // changed：用过期的标签数关第 4 个，得“已变化”且没关任何页。
+    let stale = tab_target(a, &after, 3).map(|mut x| {
+        x.count = 3;
+        x
+    });
+    let (r, _) = stale.map_or((TabClose::Failed, Duration::ZERO), |x| {
+        close_tab_now(app, x)
+    });
+    let (kept, _) = read_tabs_of(app, a);
+    t.check(
+        "changed",
+        matches!(r, TabClose::Changed(_)) && ids(&kept) == ids(&after),
+        format!("{} then {}", close_name(&r), tab_summary(&kept)),
+    );
+
+    // close-background：另开第二个窗口放在前台，关第一个窗口的第 4 页；前台变化只记录不判定（规格第 8 节）。
+    let Some(b) = open_tabs(app, &["tt-tab-5"], ours) else {
+        t.check("close-background", false, "第二个测试窗口没有出现");
+        return;
+    };
+    harness::wait_until(Duration::from_secs(3), || is_front(key_hwnd(b)));
+    let (before, _) = read_tabs_of(app, a);
+    let active_before = single_active(&before).map(|i| tab_list(&before)[i].id);
+    let fourth = tab_target(a, &before, 3);
+    let front_before = front_tag(a, b);
+    let (r, took) = fourth.map_or((TabClose::Failed, Duration::ZERO), |x| {
+        close_tab_now(app, x)
+    });
+    let front_after = front_tag(a, b);
+    let (left, _) = read_tabs_of(app, a);
+    let gone = fourth.is_some_and(|x| tab_list(&left).iter().all(|y| y.id != x.id));
+    let active_after = single_active(&left).map(|i| tab_list(&left)[i].id);
+    t.check(
+        "close-background",
+        matches!(r, TabClose::Closed(_))
+            && tab_list(&left).len() == 3
+            && gone
+            && active_after == active_before,
+        format!(
+            "{} {} ms left={} same_active={} front {front_before}->{front_after}",
+            close_name(&r),
+            took.as_millis(),
+            tab_list(&left).len(),
+            active_after == active_before
+        ),
+    );
+
+    // close-active：关当前页。
+    let (now, _) = read_tabs_of(app, a);
+    let current = single_active(&now).and_then(|i| tab_target(a, &now, i));
+    let (r, took) = current.map_or((TabClose::Failed, Duration::ZERO), |x| {
+        close_tab_now(app, x)
+    });
+    let (left, _) = read_tabs_of(app, a);
+    t.check(
+        "close-active",
+        matches!(r, TabClose::Closed(_)) && tab_list(&left).len() == 2,
+        format!(
+            "{} {} ms left={}",
+            close_name(&r),
+            took.as_millis(),
+            tab_list(&left).len()
+        ),
+    );
+
+    // blocked：第一个窗口调到前台、选中第 1 页并取得用户激活，关它得“弹出确认框”，Esc 取消后标签仍在。
+    if !blocked_case(app, t, a) {
+        return;
+    }
+
+    // close-last：只有一页的窗口关掉后窗口随之关闭。
+    let (single, _) = read_tabs_of(app, b);
+    let target = tab_target(b, &single, 0);
+    let (r, took) = target.map_or((TabClose::Failed, Duration::ZERO), |x| {
+        close_tab_now(app, x)
+    });
+    t.check(
+        "close-last",
+        matches!(r, TabClose::Closed(TabRead::Gone)),
+        format!("{} {} ms", close_name(&r), took.as_millis()),
+    );
+
+    // read-many：40 页的窗口在 350 ms 内读完（含建立 UIA 对象）。
+    let Some(m) = open_tabs(app, &["tt-tab-3"; 40], ours) else {
+        t.check("read-many", false, "40 页的测试窗口没有出现");
+        return;
+    };
+    let mut got = TabRead::Unreadable;
+    harness::wait_until(Duration::from_secs(10), || {
+        (got, _) = read_tabs_of(app, m);
+        tab_list(&got).len() == 40
+    });
+    let timed: Vec<(usize, u128)> = (0..3)
+        .map(|_| {
+            let (r, d) = read_tabs_of(app, m);
+            (tab_list(&r).len(), d.as_millis())
+        })
+        .collect();
+    t.check(
+        "read-many",
+        timed.iter().all(|&(n, ms)| n == 40 && ms < 350),
+        format!("{} reads(tabs,ms)={timed:?}", tab_summary(&got)),
+    );
+}
+
+/// blocked 行：选中并点击第 1 页取得用户激活后关它，应得 `Blocked`；前台为测试窗口或它弹出的确认框时按 Esc 取消，
+/// 标签仍在。点击前核对前台是测试窗口、Esc 前核对前台属于测试窗口，不符时这一行失败、不发输入。准备阶段失败时返回 false，调用方不再继续。
+fn blocked_case(app: TabBrowser, t: &mut crate::tab_smoke::Tally, a: u64) -> bool {
+    use crate::tab_smoke::{close_name, single_active, tab_list, tab_summary, tab_target};
+    use tabtile_platform::TabClose;
+    let wa = key_hwnd(a);
+    let fronted = front(wa);
+    let (now, _) = read_tabs_of(app, a);
+    if let Some(x) = tab_list(&now).first() {
+        select_tab_now(app, a, x.id);
+    }
+    let (now, _) = read_tabs_of(app, a);
+    if !fronted || single_active(&now) != Some(0) || !is_front(wa) {
+        t.check(
+            "blocked",
+            false,
+            format!(
+                "准备失败：前台不是测试窗口或第 1 页不是当前 front={fronted} {}",
+                tab_summary(&now)
+            ),
+        );
+        return false;
+    }
+    let r = window_rect(wa);
+    click_at(r.x + r.w / 2, r.y + r.h * 2 / 3);
+    std::thread::sleep(Duration::from_millis(400));
+    let Some(target) = tab_target(a, &now, 0) else {
+        t.check("blocked", false, "读不到第 1 页");
+        return false;
+    };
+    let (res, took) = close_tab_now(app, target);
+    let (front_is_test, front_class) = front_within(wa);
+    if matches!(res, TabClose::Blocked) && front_is_test {
+        keys(&[(0x1B, true), (0x1B, false)]);
+        std::thread::sleep(Duration::from_millis(600));
+    }
+    let (after, _) = read_tabs_of(app, a);
+    let kept = tab_list(&after).iter().any(|x| x.id == target.id);
+    t.check(
+        "blocked",
+        matches!(res, TabClose::Blocked) && front_is_test && kept,
+        format!(
+            "{} {} ms front_is_test={front_is_test} front_class={front_class} kept={kept}",
+            close_name(&res),
+            took.as_millis()
+        ),
+    );
+    true
+}

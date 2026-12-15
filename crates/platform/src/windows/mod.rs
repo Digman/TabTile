@@ -21,6 +21,7 @@ mod rawinput;
 mod snapshot;
 mod switch;
 mod switchable;
+mod tabs;
 mod thumbs;
 mod update;
 mod window;
@@ -68,6 +69,10 @@ pub use rawinput::{HookHealth, hook_health};
 pub use snapshot::snapshot;
 pub use switch::{activate, perform, raise_behind};
 pub use switchable::{DesktopClass, WindowFlags, desktop_class, is_switchable};
+pub use tabs::{
+    close_tab, close_tab_blocking, request_tabs, switch_tab, switch_tab_blocking, tabs_begin,
+    tabs_blocking,
+};
 pub use update::{fetch_release, open_url};
 pub use window::{compensate, is_layout_target};
 
@@ -190,39 +195,6 @@ pub fn end_previews(session: u64) {
 
 /// Windows 不需要预热截图框架，什么也不做。
 pub fn prewarm_thumbnails() {}
-
-/// 读取浏览器 `browser` 各窗口 `windows` 的标签页；结果经 `Event::TabsRead` 异步投递，每次请求恰好一次，
-/// `token`（会话号）原样带回。尚未接入读取：每个窗口都按读不了返回。
-pub fn request_tabs(token: u64, _browser: crate::Browser, windows: Vec<crate::WindowKey>) {
-    let reads = windows
-        .into_iter()
-        .map(|w| (w, crate::TabRead::Unreadable))
-        .collect();
-    let posted = event_loop::post_job(move || {
-        event_loop::dispatch(crate::Event::TabsRead(crate::TabsReadData { token, reads }))
-    });
-    if !posted {
-        log::warn!("switcher: 标签页读取结果投递失败");
-    }
-}
-
-/// 关闭标签页 `target`；结果经 `Event::TabClosed` 异步投递，每次请求恰好一次。尚未接入关闭：一律按没关掉返回。
-pub fn close_tab(token: u64, _browser: crate::Browser, target: crate::TabTarget) {
-    let posted = event_loop::post_job(move || {
-        event_loop::dispatch(crate::Event::TabClosed(crate::TabClosedData {
-            token,
-            target,
-            result: crate::TabClose::Failed,
-        }))
-    });
-    if !posted {
-        log::warn!("switcher: 关闭标签页结果投递失败");
-    }
-}
-
-/// 切换到标签页 `tab`（`select` 为真时先在浏览器里选中它），核实成功后投递 `Event::TabSwitched`。
-/// 尚未接入切换：不做任何事。
-pub fn switch_tab(_token: u64, _browser: crate::Browser, _tab: crate::TabRef, _select: bool) {}
 
 /// 诊断：当前已注册的 DWM 缩略图数。
 pub fn thumb_capture_count() -> u64 {

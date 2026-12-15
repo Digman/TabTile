@@ -24,6 +24,7 @@ mod numbers;
 mod record;
 mod settings;
 mod switcher;
+mod tab_smoke;
 mod timer;
 #[cfg(windows)]
 mod win;
@@ -211,6 +212,8 @@ fn main() -> ExitCode {
         Some("dwm-gate") => win_switcher::dwm_gate(),
         #[cfg(windows)]
         Some("vdesk-cleanup") => win_switcher::vdesk_cleanup(),
+        #[cfg(windows)]
+        Some("tabs-smoke") => win_switcher::tabs_smoke(&args[1..]),
         other => {
             out!("未知子命令：{other:?}");
             false
