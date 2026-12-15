@@ -13,27 +13,29 @@ use objc2::runtime::{AnyObject, Bool};
 use objc2::{AnyThread, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
     NSApplication, NSAutoresizingMaskOptions, NSBackingStoreType, NSBezierPath, NSColor, NSEvent,
-    NSEventMask, NSFont, NSFontWeightMedium, NSGlassEffectView, NSGlassEffectViewStyle, NSImage,
-    NSImageResizingMode, NSPanel, NSPopUpMenuWindowLevel, NSScreen, NSTrackingArea,
-    NSTrackingAreaOptions, NSView, NSVisualEffectBlendingMode, NSVisualEffectMaterial,
-    NSVisualEffectState, NSVisualEffectView, NSWindowCollectionBehavior, NSWindowStyleMask,
-    NSWorkspace,
+    NSEventMask, NSFont, NSFontWeightMedium, NSFontWeightSemibold, NSGlassEffectView,
+    NSGlassEffectViewStyle, NSImage, NSImageResizingMode, NSPanel, NSPopUpMenuWindowLevel,
+    NSScreen, NSTrackingArea, NSTrackingAreaOptions, NSView, NSVisualEffectBlendingMode,
+    NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView, NSWindowCollectionBehavior,
+    NSWindowStyleMask, NSWorkspace,
 };
 use objc2_core_foundation::{CFRetained, CFString, CFType, CGFloat, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{
     CGBitmapContextCreate, CGBitmapContextCreateImage, CGBitmapContextGetData, CGColor,
-    CGColorSpace, CGImage, CGImageAlphaInfo,
+    CGColorSpace, CGImage, CGImageAlphaInfo, CGMutablePath, CGPath,
 };
 use objc2_foundation::{NSArray, NSEdgeInsets, NSPoint, NSProcessInfo, NSRect, NSSize, NSString};
 use objc2_quartz_core::{
-    CAGradientLayer, CALayer, CATextLayer, CATransaction, kCAAlignmentCenter, kCAAlignmentLeft,
-    kCAGravityResizeAspect, kCATruncationEnd,
+    CAGradientLayer, CALayer, CAShapeLayer, CATextLayer, CATransaction, kCAAlignmentCenter,
+    kCAAlignmentLeft, kCAAlignmentRight, kCAGravityResizeAspect, kCALineCapRound, kCALineJoinRound,
+    kCATruncationEnd,
 };
 use tabtile_core::switcher::{
     BADGE_H, BADGE_RADIUS, BoxF, CARD_HEAD, CARD_HEAD_GAP, CARD_PAD, FOOTER_GAP, GAP,
     ICON_BADGE_INSET, ICON_BADGE_MAX_W, ICON_INSET, LINE_H, LIST_ICON, NAME_H, NAME_MIN_W,
     OverlayTheme, PADDING, PanelLayout, RING_INSET, RING_RADIUS, RING_WIDTH, ROW_GAP, ROW_H, Rgba,
-    Style, TILE, TITLE_H, icons_height, icons_row_y, icons_view, overlay_theme, pill_width,
+    Style, TAB_ROW_GAP, TAB_ROW_H, TABS_HEAD_H, TILE, TITLE_H, TabLine, icons_height, icons_row_y,
+    icons_view, middle_ellipsis, overlay_theme, pill_width,
 };
 
 use super::event_loop;
@@ -46,6 +48,12 @@ const PANEL_RADIUS: f64 = 28.0;
 const MATERIAL_VEIL: f64 = 0.3;
 /// 面板最小宽度：放得下按键提示一行。
 const MIN_WIDTH: f64 = 380.0;
+/// 底部按键提示前的上下箭头：各宽、高、线宽，两箭头间距，与文字的间距。
+const ARROW_W: f64 = 7.0;
+const ARROW_H: f64 = 10.0;
+const ARROW_LINE: f64 = 1.5;
+const ARROW_GAP: f64 = 2.0;
+const ARROW_TEXT_GAP: f64 = 4.0;
 
 define_class!(
     // SAFETY: NSView 子类只重写下面这些方法，不实现 Drop。
@@ -116,6 +124,8 @@ struct Overlay {
     moved: bool,
     /// 本次显示时的光标位置：面板出现在静止光标下时系统也会发进入与移动事件，位置没变的不算移动。
     cursor_at_show: Option<(f64, f64)>,
+    /// 标签列表最近一次重排时的光标位置：重排会让静止光标下换成别的行，光标移开之前的移动类事件不发悬停。
+    still_at: Option<(f64, f64)>,
     monitor: Option<Retained<AnyObject>>,
     /// 本进程内的鼠标按下监听（全局监听收不到本进程的事件，例如点本程序的菜单栏图标）。
     local: Option<Retained<AnyObject>>,
@@ -137,6 +147,12 @@ fn on_mouse(view: &OverlayView, event: &NSEvent, down: bool) {
         let at = NSEvent::mouseLocation();
         if !down && !o.moved && o.cursor_at_show == Some((at.x, at.y)) {
             return;
+        }
+        if !down {
+            if o.still_at == Some((at.x, at.y)) {
+                return;
+            }
+            o.still_at = None;
         }
         let hit = o.tiles.iter().position(|r| {
             r.is_some_and(|r| {
@@ -283,9 +299,9 @@ fn rounded_mask() -> Retained<NSImage> {
     image
 }
 
-/// 把 `width`×`height` 点的面板放到模型屏幕上，返回文字图层的像素缩放。水平居中；垂直方向按 `anchor_h` 居中定顶边：
-/// 新样式传面板自身的高度；应用图标样式传带底部一行时的高度，底部一行出现或消失时面板只在下方伸缩，
-/// 图标格在屏幕上的位置不变（否则指针不动时格子会换行，原地点击切到别的项）。
+/// 把 `width`×`height` 点的面板放到模型屏幕上，返回文字图层的像素缩放。水平居中；模型带 `top`（标签列表）时上沿为
+/// `screen.y + top`，否则垂直方向按 `anchor_h` 居中定顶边：新样式传面板自身的高度；应用图标样式传带底部一行时的高度，
+/// 底部一行出现或消失时面板只在下方伸缩，图标格在屏幕上的位置不变（否则指针不动时格子会换行，原地点击切到别的项）。
 fn place(
     o: &mut Overlay,
     model: &OverlayModel,
@@ -295,7 +311,7 @@ fn place(
 ) -> f64 {
     let screen = model.screen;
     let left = f64::from(screen.x) + (f64::from(screen.w) - width) / 2.0;
-    let top = f64::from(screen.y) + (f64::from(screen.h) - anchor_h) / 2.0;
+    let top = f64::from(screen.y) + model.top.unwrap_or((f64::from(screen.h) - anchor_h) / 2.0);
     o.origin = (left, top);
     let screens = NSScreen::screens(mtm);
     let primary_h = screens.iter().next().map_or(0.0, |s| s.frame().size.height);
@@ -438,12 +454,60 @@ fn title_layer(text: &str, width: f64, fg: &CGColor, scale: CGFloat) -> Retained
         ),
         scale,
     );
-    // SAFETY: 读取系统字重常量；NSFont 与 CTFont 免费桥接，CATextLayer.font 接受 CTFont。
-    unsafe {
-        let medium = NSFont::systemFontOfSize_weight(16.0, NSFontWeightMedium);
-        title.setFont(Some(&*(Retained::as_ptr(&medium) as *const CFType)));
-    }
+    // SAFETY: 读取系统字重常量。
+    weighted(&title, 16.0, unsafe { NSFontWeightMedium });
     title
+}
+
+/// 文字图层改用 `size` 号、`weight` 字重的系统字体。
+fn weighted(layer: &CATextLayer, size: CGFloat, weight: CGFloat) {
+    let font = NSFont::systemFontOfSize_weight(size, weight);
+    // SAFETY: NSFont 与 CTFont 免费桥接，CATextLayer.font 接受 CTFont。
+    unsafe { layer.setFont(Some(&*(Retained::as_ptr(&font) as *const CFType))) };
+}
+
+/// 由若干折线（每条一串点，图层内坐标，左上原点）组成的路径。
+fn polyline(strokes: &[&[(f64, f64)]]) -> CFRetained<CGMutablePath> {
+    let path = CGMutablePath::new();
+    for points in strokes {
+        for (k, &(x, y)) in points.iter().enumerate() {
+            // SAFETY: 不带变换（空指针）向本路径加点。
+            unsafe {
+                if k == 0 {
+                    CGMutablePath::move_to_point(Some(&path), std::ptr::null(), x, y);
+                } else {
+                    CGMutablePath::add_line_to_point(Some(&path), std::ptr::null(), x, y);
+                }
+            }
+        }
+    }
+    path
+}
+
+/// 描边形状图层：在 `frame` 内按 `path` 画 `width` 宽、`color` 色的圆头圆角线，不填充。
+fn shape_layer(
+    frame: CGRect,
+    path: &CGPath,
+    width: f64,
+    color: &CGColor,
+) -> Retained<CAShapeLayer> {
+    let shape = CAShapeLayer::new();
+    shape.setFrame(frame);
+    shape.setPath(Some(path));
+    shape.setFillColor(None);
+    shape.setStrokeColor(Some(color));
+    shape.setLineWidth(width);
+    // SAFETY: 线头与转角样式为系统常量。
+    unsafe {
+        shape.setLineCap(kCALineCapRound);
+        shape.setLineJoin(kCALineJoinRound);
+    }
+    shape
+}
+
+/// 图层的部件名（诊断，见 `overlay_parts`）。
+fn name(layer: &CALayer, part: &str) {
+    layer.setName(Some(&NSString::from_str(part)));
 }
 
 /// 面板底部一行（三种样式共用）：Q 的确认提示优先，否则按键提示；`y` 为这一行的顶边，None 时不画。
@@ -456,21 +520,60 @@ fn footer(
     scale: CGFloat,
 ) {
     let Some(y) = y else { return };
-    let (text, size, color) = match (&model.prompt, model.hint) {
-        (Some(prompt), _) => (prompt.as_str(), 13.0, t.fg),
-        (None, Some(hint)) => (hint, 12.0, t.fg2),
+    let (text, size, color, part) = match (&model.prompt, model.hint) {
+        (Some(prompt), _) => (prompt.as_str(), 13.0, t.fg, "prompt"),
+        (None, Some(hint)) => (hint, 12.0, t.fg2, "hint"),
         (None, None) => return,
     };
-    root.addSublayer(&text_layer(
+    let color = cg(color);
+    let line = text_layer(
         text,
         size,
-        &cg(color),
+        &color,
         CGRect::new(
             CGPoint::new(PADDING, y),
             CGSize::new(width - 2.0 * PADDING, LINE_H),
         ),
         scale,
-    ));
+    );
+    name(&line, part);
+    if part == "hint" && model.arrows {
+        // 箭头与文字作为一组居中：组宽 = 两箭头 + 间距 + 与文字的间距 + 实测字宽。
+        let arrows_w = 2.0 * ARROW_W + ARROW_GAP;
+        let room = width - 2.0 * PADDING - arrows_w - ARROW_TEXT_GAP;
+        let tw = line.preferredFrameSize().width.ceil().min(room);
+        let x = (width - (arrows_w + ARROW_TEXT_GAP + tw)) / 2.0;
+        let (w, h, d) = (ARROW_W, ARROW_H, ARROW_W + ARROW_GAP);
+        let m = ARROW_LINE / 2.0;
+        let path = polyline(&[
+            &[(w / 2.0, h - m), (w / 2.0, m)],
+            &[(m, w / 2.0), (w / 2.0, m), (w - m, w / 2.0)],
+            &[(d + w / 2.0, m), (d + w / 2.0, h - m)],
+            &[
+                (d + m, h - w / 2.0),
+                (d + w / 2.0, h - m),
+                (d + w - m, h - w / 2.0),
+            ],
+        ]);
+        let arrows = shape_layer(
+            CGRect::new(
+                CGPoint::new(x, y + (LINE_H - h) / 2.0),
+                CGSize::new(arrows_w, h),
+            ),
+            &path,
+            ARROW_LINE,
+            &color,
+        );
+        name(&arrows, "arrows");
+        root.addSublayer(&arrows);
+        line.setFrame(CGRect::new(
+            CGPoint::new(x + arrows_w + ARROW_TEXT_GAP, y),
+            CGSize::new(tw, LINE_H),
+        ));
+        // SAFETY: 对齐方式为系统常量。
+        unsafe { line.setAlignmentMode(kCAAlignmentLeft) };
+    }
+    root.addSublayer(&line);
 }
 
 /// sRGB 颜色。
@@ -605,6 +708,7 @@ fn create(mtm: MainThreadMarker) -> Overlay {
         hover: None,
         moved: false,
         cursor_at_show: None,
+        still_at: None,
         monitor: None,
         local: None,
     }
@@ -676,6 +780,10 @@ fn layout(
     o.preview_frames.clear();
     o.kinds.clear();
     match (&model.layout, model.style) {
+        (Some(l), Style::List) if model.tabs.is_some() => {
+            o.scroll_step = Some(TAB_ROW_H + TAB_ROW_GAP);
+            layout_tabs(o, model, l, icons, mtm);
+        }
         (Some(l), Style::List) => {
             o.scroll_step = Some(ROW_H + ROW_GAP);
             o.kinds = l
@@ -786,6 +894,250 @@ fn layout_list(
             row.addSublayer(&t);
         }
         root.addSublayer(&row);
+    }
+    footer(&root, model, l.footer_y, l.width, &t, scale);
+    CATransaction::commit();
+}
+
+/// 标签列表：面板与各可见行、段头、滚动条的位置取排布。顶部条左侧为浏览器图标与“… 标签页”（16 半粗），
+/// 右侧为位置（13 号次文字色，右对齐）；段头为窗口轮廓、名称（13 中等）、细线与标签数（12 号次文字色）；
+/// 标签行左右各留 12，依次为序号（13 号右对齐，列宽按全部行中最长序号实测、不小于 22，选中行用选中色）、
+/// 间距 14、标题（15 号，放不下时中间省略）、已知当前标签的行尾对勾与“当前”（12 号次文字色）；
+/// 选中行 2 宽描边加浅填充；溢出时右内边距里有滚动条；底部为提示行。只为可见行建图层，图层的 `name` 为部件名
+/// （见 `overlay_parts`）。每次重排后清空悬停项并记下光标位置，光标移开之前不发悬停。
+fn layout_tabs(
+    o: &mut Overlay,
+    model: &OverlayModel,
+    l: &PanelLayout,
+    icons: &[Option<Arc<Bitmap>>],
+    mtm: MainThreadMarker,
+) {
+    let Some(view) = model.tabs.as_ref() else {
+        return;
+    };
+    let scale = place(o, model, l.width, (l.height, l.height), mtm);
+    let t = overlay_theme(dark(mtm));
+    let (fg, fg2, ring, ring_fill) = (cg(t.fg), cg(t.fg2), cg(t.ring), cg(t.ring_fill));
+    let rule = cg(t.outline);
+    o.tiles = l
+        .items
+        .iter()
+        .map(|b| b.as_ref().map(|b| cg_rect(b.frame)))
+        .collect();
+    o.badges = vec![Vec::new(); l.items.len()];
+    o.hover = None;
+    let at = NSEvent::mouseLocation();
+    o.still_at = Some((at.x, at.y));
+    let Some(root) = o.view.layer() else { return };
+    // 一段文字按 `size` 号常规字重排出的宽高（点）。
+    let measure = |text: &str, size: f64| {
+        text_layer(text, size, &fg, CGRect::ZERO, scale).preferredFrameSize()
+    };
+    // 左上角在 (x, y) 的单行文字，宽 `w`，按实测行高在 `box_h` 高的格子里垂直居中。
+    let line = |text: &str, size: f64, color: &CGColor, (x, y, w, box_h): (f64, f64, f64, f64)| {
+        let h = measure(text, size).height.ceil();
+        let layer = text_layer(
+            text,
+            size,
+            color,
+            CGRect::new(
+                CGPoint::new(x, y + (box_h - h) / 2.0),
+                CGSize::new(w.max(0.0), h),
+            ),
+            scale,
+        );
+        // SAFETY: 对齐方式为系统常量。
+        unsafe { layer.setAlignmentMode(kCAAlignmentLeft) };
+        layer
+    };
+    CATransaction::begin();
+    CATransaction::setDisableActions(true);
+    reset_root(&root, o.backdrop, &t, scale);
+
+    // 顶部条：图标 30、间距 10、标题；位置右对齐，标题宽度扣到位置之前 12。
+    let icon = icon_layer(
+        icons.first().and_then(|b| b.as_deref()),
+        model.tiles.first().map_or("", |x| x.app_name.as_str()),
+        CGRect::new(
+            CGPoint::new(PADDING, PADDING),
+            CGSize::new(TABS_HEAD_H, TABS_HEAD_H),
+        ),
+        16.0,
+        &fg,
+        scale,
+    );
+    root.addSublayer(&icon);
+    let pos_w = measure(&view.position, 13.0).width.ceil();
+    let right = l.width - PADDING;
+    let position = line(
+        &view.position,
+        13.0,
+        &fg2,
+        (right - pos_w, PADDING, pos_w, TABS_HEAD_H),
+    );
+    // SAFETY: 对齐方式为系统常量。
+    unsafe { position.setAlignmentMode(kCAAlignmentRight) };
+    name(&position, "position");
+    root.addSublayer(&position);
+    let head_x = PADDING + TABS_HEAD_H + 10.0;
+    let heading = line(
+        &view.heading,
+        16.0,
+        &fg,
+        (head_x, PADDING, right - pos_w - 12.0 - head_x, TABS_HEAD_H),
+    );
+    // SAFETY: 读取系统字重常量。
+    weighted(&heading, 16.0, unsafe { NSFontWeightSemibold });
+    name(&heading, "heading");
+    root.addSublayer(&heading);
+
+    // 段头：窗口轮廓 16、间距 8、名称；标签数右对齐；名称与标签数之间是细线（两侧各留 10）。
+    for &(li, b) in &l.sections {
+        let Some(TabLine::Section { label, count }) = view.lines.get(li) else {
+            continue;
+        };
+        let (x, y, w, h) = (b.x, b.y, b.w, b.h);
+        let outline = polyline(&[&[(0.5, 4.5), (15.5, 4.5)]]);
+        // SAFETY: 不带变换（空指针）向本路径加圆角矩形。
+        unsafe {
+            CGMutablePath::add_rounded_rect(
+                Some(&outline),
+                std::ptr::null(),
+                CGRect::new(CGPoint::new(0.5, 0.5), CGSize::new(15.0, 13.0)),
+                2.5,
+                2.5,
+            );
+        }
+        let glyph = shape_layer(
+            CGRect::new(
+                CGPoint::new(x + 12.0, y + (h - 14.0) / 2.0),
+                CGSize::new(16.0, 14.0),
+            ),
+            &outline,
+            1.2,
+            &fg2,
+        );
+        root.addSublayer(&glyph);
+        let label_x = x + 12.0 + 16.0 + 8.0;
+        let count_w = if count.is_empty() {
+            0.0
+        } else {
+            measure(count, 12.0).width.ceil()
+        };
+        let count_x = x + w - 12.0 - count_w;
+        // 名称用中等字重，按画出的图层实测宽度，放不下时截到标签数之前留 20。
+        let title = line(label, 13.0, &fg, (label_x, y, 0.0, h));
+        // SAFETY: 读取系统字重常量。
+        weighted(&title, 13.0, unsafe { NSFontWeightMedium });
+        let label_w = title
+            .preferredFrameSize()
+            .width
+            .ceil()
+            .min(count_x - 20.0 - label_x)
+            .max(0.0);
+        let mut frame = title.frame();
+        frame.size.width = label_w;
+        title.setFrame(frame);
+        name(&title, &format!("section:{li}"));
+        root.addSublayer(&title);
+        if !count.is_empty() {
+            let c = line(count, 12.0, &fg2, (count_x, y, count_w, h));
+            name(&c, &format!("count:{li}"));
+            root.addSublayer(&c);
+        }
+        let (rx0, rx1) = (
+            label_x + label_w + 10.0,
+            if count.is_empty() {
+                x + w - 12.0
+            } else {
+                count_x - 10.0
+            },
+        );
+        if rx1 > rx0 {
+            let hair = CALayer::new();
+            hair.setFrame(CGRect::new(
+                CGPoint::new(rx0, y + h / 2.0),
+                CGSize::new(rx1 - rx0, 1.0 / scale),
+            ));
+            hair.setBackgroundColor(Some(&rule));
+            root.addSublayer(&hair);
+        }
+    }
+
+    // 标签行：序号列按全部行中最长的序号定宽。
+    let mut info = vec![(None, false); model.tiles.len()];
+    for line in &view.lines {
+        if let TabLine::Tab {
+            tile,
+            number,
+            active,
+        } = line
+            && let Some(slot) = info.get_mut(*tile)
+        {
+            *slot = (*number, *active);
+        }
+    }
+    let longest = info.iter().filter_map(|(n, _)| *n).max().unwrap_or(1);
+    let num_w = measure(&longest.to_string(), 13.0).width.ceil().max(22.0);
+    let active_text = tabtile_core::i18n::TAB_ACTIVE.text(model.lang);
+    let active_w = measure(active_text, 12.0).width.ceil();
+    for (i, (tile, b)) in model.tiles.iter().zip(&l.items).enumerate() {
+        let Some(b) = b else { continue };
+        let (w, h) = (b.frame.w, b.frame.h);
+        let selected = i == model.selected;
+        let row = CALayer::new();
+        row.setFrame(cg_rect(b.frame));
+        row.setCornerRadius(10.0);
+        if selected {
+            row.setBackgroundColor(Some(&ring_fill));
+            row.setBorderWidth(2.0);
+            row.setBorderColor(Some(&ring));
+        }
+        name(&row, &format!("tab:{i}"));
+        let (number, active) = info[i];
+        if let Some(n) = number {
+            let num = line(
+                &n.to_string(),
+                13.0,
+                if selected { &ring } else { &fg2 },
+                (12.0, 0.0, num_w, h),
+            );
+            // SAFETY: 对齐方式为系统常量。
+            unsafe { num.setAlignmentMode(kCAAlignmentRight) };
+            name(&num, &format!("number:{i}"));
+            row.addSublayer(&num);
+        }
+        let mut text_right = w - 12.0;
+        if active {
+            let label_x = w - 12.0 - active_w;
+            row.addSublayer(&line(active_text, 12.0, &fg2, (label_x, 0.0, active_w, h)));
+            let check = shape_layer(
+                CGRect::new(
+                    CGPoint::new(label_x - 4.0 - 14.0, (h - 14.0) / 2.0),
+                    CGSize::new(14.0, 14.0),
+                ),
+                &polyline(&[&[(2.5, 7.5), (5.5, 10.5), (11.5, 3.5)]]),
+                1.5,
+                &fg2,
+            );
+            name(&check, &format!("check:{i}"));
+            row.addSublayer(&check);
+            text_right = label_x - 4.0 - 14.0 - 12.0;
+        }
+        let title_x = 12.0 + num_w + 14.0;
+        let title_w = (text_right - title_x).max(0.0);
+        let title = middle_ellipsis(&tile.title, title_w, |s| measure(s, 15.0).width);
+        row.addSublayer(&line(&title, 15.0, &fg, (title_x, 0.0, title_w, h)));
+        root.addSublayer(&row);
+    }
+
+    if let Some(b) = l.scroll_thumb {
+        let thumb = CALayer::new();
+        thumb.setFrame(cg_rect(b));
+        thumb.setCornerRadius(b.w / 2.0);
+        thumb.setBackgroundColor(Some(&cg(Rgba { a: 0.45, ..t.fg2 })));
+        name(&thumb, "thumb");
+        root.addSublayer(&thumb);
     }
     footer(&root, model, l.footer_y, l.width, &t, scale);
     CATransaction::commit();
@@ -1227,6 +1579,7 @@ pub(crate) fn hide() {
         o.hover = None;
         o.moved = false;
         o.cursor_at_show = None;
+        o.still_at = None;
         o.style = None;
         o.scroll_rem = 0.0;
         o.slots.clear();
@@ -1234,6 +1587,30 @@ pub(crate) fn hide() {
         o.kinds.clear();
         o.badges.clear();
     });
+}
+
+/// 测试与诊断用：最近一帧画出的部件名（各图层的 `name`，深度优先），如 `heading`、`position`、`section:{行}`、
+/// `tab:{项}`、`check:{项}`、`number:{项}`、`count:{行}`、`thumb`、`arrows`、`prompt`、`hint`；浮层未显示时为空。
+/// 必须在主线程调用。
+pub fn overlay_parts() -> Vec<String> {
+    fn walk(layer: &CALayer, out: &mut Vec<String>) {
+        if let Some(name) = layer.name() {
+            out.push(name.to_string());
+        }
+        // SAFETY: 只读子图层数组。
+        if let Some(subs) = unsafe { layer.sublayers() } {
+            for sub in &subs {
+                walk(&sub, out);
+            }
+        }
+    }
+    OVERLAY.with_borrow(|slot| {
+        let mut out = Vec::new();
+        if let Some(root) = slot.as_ref().and_then(|o| o.view.layer()) {
+            walk(&root, &mut out);
+        }
+        out
+    })
 }
 
 /// 测试与诊断用：浮层第 `i` 项的全局位置（左上原点）；浮层未显示或该项不在可视区时为 None。

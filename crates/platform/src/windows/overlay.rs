@@ -120,6 +120,8 @@ thread_local! {
     /// 最近一帧各项画出的角标底板相对面板左上角的位置（物理像素），先状态后窗口数（诊断）。
     /// 绘制函数拿不到 `Overlay`，在画每个底板时记到这里。
     static BADGES: RefCell<Vec<Vec<Rect>>> = const { RefCell::new(Vec::new()) };
+    /// 最近一帧画出的部件名（诊断），见 `overlay_parts`；绘制函数在画对应部件时记到这里。
+    static PARTS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
 
 /// 记下第 `i` 项画出的一个角标底板（诊断用）：`status` 为真时排到该项最前，保持“先状态后窗口数”。
@@ -778,6 +780,12 @@ fn draw_footer(
         rect_f(pad, y, width - 2.0 * pad, LINE_H as f32 * s),
         &brush,
     );
+    let part = if model.prompt.is_some() {
+        "prompt"
+    } else {
+        "hint"
+    };
+    PARTS.with_borrow_mut(|parts| parts.push(part.to_owned()));
     Ok(())
 }
 
@@ -1031,6 +1039,7 @@ fn render(
     let mut live = vec![false; model.tiles.len()];
     let mut want: Vec<(usize, HWND, RECT)> = Vec::new();
     BADGES.with_borrow_mut(Vec::clear);
+    PARTS.with_borrow_mut(Vec::clear);
     o.kinds.clear();
     o.preview_frames.clear();
     match styled {
@@ -1383,6 +1392,7 @@ pub(crate) fn hide() {
         o.kinds.clear();
     });
     BADGES.with_borrow_mut(Vec::clear);
+    PARTS.with_borrow_mut(Vec::clear);
 }
 
 /// 面板内的鼠标事件：第一次移动发 `Moved`，所在图标格变化时发 `Hover`，左键按下时发 `Click`。`(x, y)` 为窗口内坐标。
@@ -1441,6 +1451,12 @@ unsafe extern "system" fn overlay_proc(
 /// 测试与诊断用：浮层面板在屏幕上的位置（物理像素）；未显示时为 None。必须在主线程调用。
 pub fn overlay_frame() -> Option<Rect> {
     OVERLAY.with_borrow(|o| o.as_ref().and_then(|o| o.frame))
+}
+
+/// 测试与诊断用：最近一帧画出的部件名，如 `heading`、`position`、`section:{行}`、`tab:{项}`、`check:{项}`、
+/// `number:{项}`、`count:{行}`、`thumb`、`arrows`、`prompt`、`hint`；浮层未显示时为空。必须在主线程调用。
+pub fn overlay_parts() -> Vec<String> {
+    PARTS.with_borrow(Clone::clone)
 }
 
 /// 测试与诊断用：浮层第 `i` 项在屏幕上的位置（物理像素）；浮层未显示或该项不在可视区时为 None。必须在主线程调用。

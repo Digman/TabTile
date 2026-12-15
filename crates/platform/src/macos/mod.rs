@@ -29,7 +29,8 @@ pub use icons::{load_icons, parse_icon_stream, request_icons};
 pub use login::{login_item, set_login_item};
 pub use numbers::display_number_frames;
 pub use overlay::{
-    overlay_badge_frames, overlay_preview_frame, overlay_preview_kind, overlay_tile_frame,
+    overlay_badge_frames, overlay_parts, overlay_preview_frame, overlay_preview_kind,
+    overlay_tile_frame,
 };
 pub use session::{
     cmdtab_record_path, set_cmdtab_record_dir, set_symbolic_hotkey_enabled, symbolic_hotkey_enabled,

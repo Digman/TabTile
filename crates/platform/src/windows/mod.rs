@@ -62,8 +62,8 @@ pub use icons::{load_icons, request_icons};
 pub use login::{login_item, set_login_item};
 pub use numbers::display_number_frames;
 pub use overlay::{
-    overlay_badge_frames, overlay_frame, overlay_preview_frame, overlay_preview_kind,
-    overlay_tile_frame,
+    overlay_badge_frames, overlay_frame, overlay_parts, overlay_preview_frame,
+    overlay_preview_kind, overlay_tile_frame,
 };
 pub use rawinput::{HookHealth, hook_health};
 pub use snapshot::snapshot;

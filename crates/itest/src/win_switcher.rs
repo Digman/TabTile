@@ -1658,7 +1658,7 @@ fn private_bytes() -> usize {
 }
 
 /// 截取屏幕上一块区域（含分层窗口），返回按行排列的 BGRA 像素。
-fn capture(r: tabtile_platform::Rect) -> Vec<[u8; 4]> {
+pub(crate) fn capture(r: tabtile_platform::Rect) -> Vec<[u8; 4]> {
     use windows::Win32::Graphics::Gdi::{
         BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CAPTUREBLT, CreateCompatibleBitmap,
         CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, ReleaseDC,
@@ -2045,6 +2045,7 @@ pub fn overlay_smoke() -> bool {
         crate::switcher::english_overlay_cases(&mut c);
         crate::switcher::grouped_overlay_cases(&mut c);
         crate::switcher::badge_layout_cases(&mut c);
+        crate::switcher::tabs_overlay_cases(&mut c);
         out!("overlay: {}", if c.passed() { "ok" } else { "fail" });
         c.passed()
     })
@@ -3261,7 +3262,7 @@ fn type_text(text: &str) {
 }
 
 /// 把按行排列（自上而下）的 BGRA 像素存为 32 位 BMP。
-fn save_bmp(path: &str, w: i32, h: i32, px: &[[u8; 4]]) -> std::io::Result<()> {
+pub(crate) fn save_bmp(path: &str, w: i32, h: i32, px: &[[u8; 4]]) -> std::io::Result<()> {
     let data = u32::try_from(px.len() * 4).unwrap_or(0);
     let mut out = Vec::with_capacity(54 + px.len() * 4);
     out.extend_from_slice(b"BM");

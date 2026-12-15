@@ -1203,6 +1203,7 @@ pub fn overlay_smoke() -> bool {
         crate::switcher::english_overlay_cases(&mut c);
         crate::switcher::grouped_overlay_cases(&mut c);
         crate::switcher::badge_layout_cases(&mut c);
+        crate::switcher::tabs_overlay_cases(&mut c);
         out!("overlay: {}", if c.passed() { "ok" } else { "fail" });
         c.passed()
     })
@@ -1413,13 +1414,13 @@ fn list_model(
     (model, icons)
 }
 
-/// 面板左上角的全局位置：在模型的屏幕上居中。
-fn panel_origin(model: &tabtile_platform::OverlayModel) -> (f64, f64) {
+/// 面板左上角的全局位置：在模型的屏幕上水平居中；`top` 为 Some 时上沿为 `screen.y + top`，否则垂直居中。
+pub(crate) fn panel_origin(model: &tabtile_platform::OverlayModel) -> (f64, f64) {
     let l = model.layout.as_ref().expect("新样式带排布");
     let s = model.screen;
     (
         f64::from(s.x) + (f64::from(s.w) - l.width) / 2.0,
-        f64::from(s.y) + (f64::from(s.h) - l.height) / 2.0,
+        f64::from(s.y) + model.top.unwrap_or((f64::from(s.h) - l.height) / 2.0),
     )
 }
 

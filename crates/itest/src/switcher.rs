@@ -282,6 +282,520 @@ pub(crate) fn badge_layout_cases(c: &mut Cases) {
     }
 }
 
+/// 标签列表浮层（两平台共用）：用 `TabSession` 驱动生产建模与排布（上沿与控制器一样按首帧逻辑单位居中、之后沿用），
+/// 逐个用例显示后核对画出的部件（`overlay_parts`）、可见行与面板的位置（见 `tabs_frame_check`），并截下面板。
+/// 用例：`tabs-two-windows`、`tabs-72`（3 窗 72 个，选中第 40 个）、`tabs-long`（长标题、同名、空标题）、
+/// `tabs-single`（无段头）、`tabs-unknown-active`（不画对勾）、`tabs-entry`（窗口项无序号、无对勾，段头无计数）、
+/// `tabs-confirm`、`tabs-after-close`（关掉一行后上沿不变、高度减一行）、`fallback`（回退的窗口列表：先回退提示，
+/// 提示消退后为带箭头的按键提示）。标题都是通用文字。
+pub(crate) fn tabs_overlay_cases(c: &mut Cases) {
+    use tabtile_core::i18n::{self, Lang};
+    use tabtile_core::switcher::{
+        ActionKey, Browser, Input, Item, ItemId, NavKey, OverlayModel, Session, Style, TAB_ROW_GAP,
+        TAB_ROW_H, TabClose, TabId, TabInfo, TabOutput, TabRead, TabSession, TabStrip, TabsChrome,
+        checked, columns, overlay_model, style_layout, tabs_layout, tabs_overlay_model,
+    };
+
+    let Some(display) = harness::on_main(|_| tabtile_platform::displays())
+        .into_iter()
+        .next()
+    else {
+        c.check("tabs-overlay-display", false, "没有显示器");
+        return;
+    };
+    let tab = |id: u64, title: &str, active: Option<bool>| TabInfo {
+        id: TabId(id),
+        title: title.into(),
+        active,
+    };
+    // 窗口 `key` 的标签，标题依次取 `titles`，第 `active` 个为当前。
+    let strip = |key: u64, titles: &[String], active: Option<usize>| TabStrip {
+        window: key,
+        tabs: titles
+            .iter()
+            .enumerate()
+            .map(|(i, t)| tab(key * 1000 + i as u64, t, Some(active == Some(i))))
+            .collect(),
+        entry: false,
+    };
+    let named =
+        |name: &str, n: usize| -> Vec<String> { (1..=n).map(|i| format!("{name} {i}")).collect() };
+    // 会话的一帧：首帧上沿按逻辑单位居中，`top` 为 Some 时沿用。
+    let frame = |t: &TabSession, lang: Lang, top: Option<f64>| {
+        let chrome = TabsChrome {
+            app: "browser",
+            browser: Browser::Chrome,
+            show_hints: true,
+            busy: false,
+            notice: None,
+            top,
+        };
+        let mut m = tabs_overlay_model(t, &chrome, &display, lang);
+        let l = tabs_layout(&m, 0, Some(t.selected()));
+        let centered = ((f64::from(m.screen.h) / m.scale - l.height) / 2.0).floor();
+        m.top = Some(top.unwrap_or(centered));
+        m.layout = Some(l);
+        m
+    };
+    // 部件核对：`must` 都画出、`never` 都没画（以 `:` 结尾的按前缀比）。
+    let parts_ok = |parts: &[String], must: &[String], never: &[&str]| {
+        let has = |p: &str| {
+            if p.ends_with(':') {
+                parts.iter().any(|x| x.starts_with(p))
+            } else {
+                parts.iter().any(|x| x == p)
+            }
+        };
+        let missing: Vec<&String> = must.iter().filter(|p| !has(p)).collect();
+        let extra: Vec<&&str> = never.iter().filter(|p| has(p)).collect();
+        (
+            missing.is_empty() && extra.is_empty(),
+            format!("missing={missing:?} extra={extra:?}"),
+        )
+    };
+    let all = |prefix: &str, range: std::ops::Range<usize>| -> Vec<String> {
+        range.map(|i| format!("{prefix}:{i}")).collect()
+    };
+    let words = |list: &[&str]| -> Vec<String> { list.iter().map(|s| (*s).to_owned()).collect() };
+    // 显示一帧、核对并截图后隐藏；返回 (通过, 部件)。
+    let run = |c: &mut Cases, name: &str, m: &OverlayModel, must: Vec<String>, never: &[&str]| {
+        let (parts, placed, detail) = tabs_frame_check(m);
+        let (drawn, what) = parts_ok(&parts, &must, never);
+        c.check(name, placed && drawn, format!("{what} {detail}"));
+        tabs_shot(name, m);
+        harness::on_main(|ctl| ctl.hide_overlay());
+    };
+
+    // tabs-two-windows：两个窗口各 4 个，第 1 段为当前窗口（第 2 个为当前），选中它的下一行。
+    let w1 = named("Project plan", 4);
+    let w2 = named("Reading list", 4);
+    let t = TabSession::open(
+        vec![strip(101, &w1, Some(1)), strip(102, &w2, Some(1))],
+        Some(101),
+        false,
+        false,
+    )
+    .expect("至少一段");
+    let m = frame(&t, Lang::Zh, None);
+    let mut must = words(&[
+        "heading",
+        "position",
+        "section:0",
+        "section:5",
+        "count:0",
+        "count:5",
+    ]);
+    must.extend(all("tab", 0..8));
+    must.extend(all("number", 0..8));
+    must.extend(words(&["check:1", "check:5", "hint", "arrows"]));
+    let height = m.layout.as_ref().map_or(0.0, |l| l.height);
+    run(
+        c,
+        "tabs-two-windows",
+        &m,
+        must,
+        &[
+            "check:0", "check:2", "check:3", "check:4", "check:6", "check:7", "thumb", "prompt",
+        ],
+    );
+    if height != 516.0 {
+        c.check(
+            "tabs-two-windows-height",
+            false,
+            format!("面板高 {height}，应为 516"),
+        );
+    }
+
+    // tabs-72：3 个窗口共 72 个，选中第 40 个（第 2 段第 12 个），列表滚动，段头吸附。
+    let t = {
+        let mut t = TabSession::open(
+            vec![
+                strip(201, &named("Switcher notes", 28), Some(3)),
+                strip(202, &named("Layout shortcuts", 18), Some(3)),
+                strip(203, &named("Weekly report", 26), Some(0)),
+            ],
+            None,
+            false,
+            false,
+        )
+        .expect("至少一段");
+        for _ in 0..39 {
+            t.input(Input::Key {
+                key: NavKey::Down,
+                repeat: false,
+                now_ms: 0,
+            });
+        }
+        t
+    };
+    let m = frame(&t, Lang::En, None);
+    run(
+        c,
+        "tabs-72",
+        &m,
+        words(&[
+            "heading",
+            "position",
+            "thumb",
+            "tab:39",
+            "section:29",
+            "hint",
+            "arrows",
+        ]),
+        &["tab:0", "prompt"],
+    );
+
+    // tabs-long：长标题（中间省略）、同名、空标题（显示为“标签页 n”）。
+    let long = "多语言排版与不同显示比例下的列表视口行为走查记录，以及键盘导航与焦点管理的逐项核对结果和后续改进计划 · 定稿";
+    let w1: Vec<String> = [long, "重复的标题", "重复的标题", ""]
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect();
+    let w2: Vec<String> = ["", long, "Short"]
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect();
+    let t = TabSession::open(
+        vec![strip(301, &w1, Some(0)), strip(302, &w2, Some(2))],
+        Some(301),
+        false,
+        false,
+    )
+    .expect("至少一段");
+    let m = frame(&t, Lang::Zh, None);
+    let mut must = words(&["heading", "section:0", "section:5", "check:0", "check:6"]);
+    must.extend(all("tab", 0..7));
+    run(c, "tabs-long", &m, must, &["prompt"]);
+
+    // tabs-single：只有一个窗口时没有段头，行从顶部条下开始。
+    let t = TabSession::open(
+        vec![strip(401, &named("Release checklist", 4), Some(1))],
+        Some(401),
+        false,
+        false,
+    )
+    .expect("至少一段");
+    let m = frame(&t, Lang::En, None);
+    let mut must = words(&["heading", "position", "check:1", "hint", "arrows"]);
+    must.extend(all("tab", 0..4));
+    run(c, "tabs-single", &m, must, &["section:", "count:", "thumb"]);
+
+    // tabs-unknown-active：一个窗口当前状态读不出，另一个有两个“当前”，都按未知处理、不画对勾。
+    let unknown = |key: u64, actives: &[Option<bool>]| {
+        let read = checked(
+            actives
+                .iter()
+                .enumerate()
+                .map(|(i, a)| tab(key * 1000 + i as u64, &format!("Draft {}", i + 1), *a))
+                .collect(),
+        );
+        TabStrip::from_read(key, read).expect("有标签")
+    };
+    let t = TabSession::open(
+        vec![
+            unknown(501, &[Some(false), None, Some(false)]),
+            unknown(502, &[Some(true), Some(true)]),
+        ],
+        None,
+        false,
+        false,
+    )
+    .expect("至少一段");
+    let m = frame(&t, Lang::En, None);
+    let mut must = words(&["heading", "section:0", "section:4"]);
+    must.extend(all("tab", 0..5));
+    run(c, "tabs-unknown-active", &m, must, &["check:"]);
+
+    // tabs-entry：第 2 段是没有标签栏的窗口（窗口项）：无序号、无对勾，段头没有计数。
+    let entry = TabStrip::from_read(602, TabRead::Window(tab(602_000, "Settings window", None)))
+        .expect("窗口项");
+    let t = TabSession::open(
+        vec![strip(601, &named("Design review", 3), Some(0)), entry],
+        None,
+        false,
+        false,
+    )
+    .expect("至少一段");
+    let m = frame(&t, Lang::Zh, None);
+    run(
+        c,
+        "tabs-entry",
+        &m,
+        words(&[
+            "heading",
+            "section:0",
+            "section:4",
+            "count:0",
+            "tab:3",
+            "number:2",
+            "check:0",
+        ]),
+        &["count:4", "number:3", "check:3"],
+    );
+
+    // tabs-confirm：选中当前标签按 W，底部为确认提示（不画箭头与按键提示）。
+    let mut t = TabSession::open(
+        vec![
+            strip(701, &named("Budget sheet", 3), Some(0)),
+            strip(702, &named("Travel notes", 2), Some(1)),
+        ],
+        None,
+        false,
+        false,
+    )
+    .expect("至少一段");
+    t.input(Input::Key {
+        key: NavKey::Action(ActionKey::Close),
+        repeat: false,
+        now_ms: 1_000,
+    });
+    let m = frame(&t, Lang::Zh, None);
+    let confirm_ok = m.prompt.as_deref() == Some(i18n::CONFIRM_ACTIVE_TAB.text(Lang::Zh));
+    if !confirm_ok {
+        c.check(
+            "tabs-confirm",
+            false,
+            format!("底部不是确认提示 {:?}", m.prompt),
+        );
+    } else {
+        run(
+            c,
+            "tabs-confirm",
+            &m,
+            words(&["heading", "prompt", "check:0"]),
+            &["hint", "arrows"],
+        );
+    }
+
+    // tabs-after-close：关掉第 1 段的后台页，面板上沿不变、高度减一行。
+    let w1 = named("Meeting notes", 4);
+    let mut t = TabSession::open(
+        vec![
+            strip(801, &w1, Some(2)),
+            strip(802, &named("Photo album", 3), Some(0)),
+        ],
+        None,
+        false,
+        false,
+    )
+    .expect("至少一段");
+    let before = frame(&t, Lang::Zh, None);
+    let (_, placed_before, detail_before) = tabs_frame_check(&before);
+    let panel_before = tabs_panel_top(&before);
+    harness::on_main(|ctl| ctl.hide_overlay());
+    let target = t
+        .input(Input::Key {
+            key: NavKey::Action(ActionKey::Close),
+            repeat: false,
+            now_ms: 1_000,
+        })
+        .into_iter()
+        .find_map(|o| match o {
+            TabOutput::CloseTab(target) => Some(target),
+            _ => None,
+        });
+    match target {
+        Some(target) => {
+            let rest = strip(801, &w1, Some(2)).tabs.split_off(1);
+            t.closed(&target, TabClose::Closed(TabRead::Tabs(rest)));
+            let after = frame(&t, Lang::Zh, before.top);
+            let (h0, h1) = (
+                before.layout.as_ref().map_or(0.0, |l| l.height),
+                after.layout.as_ref().map_or(0.0, |l| l.height),
+            );
+            let (parts, placed, detail) = tabs_frame_check(&after);
+            let panel_after = tabs_panel_top(&after);
+            let (drawn, what) = parts_ok(
+                &parts,
+                &words(&["heading", "section:0", "tab:5"]),
+                &["tab:6"],
+            );
+            let same_top =
+                matches!((panel_before, panel_after), (Some(a), Some(b)) if (a - b).abs() <= 1.0);
+            c.check(
+                "tabs-after-close",
+                placed_before
+                    && placed
+                    && drawn
+                    && same_top
+                    && h1 == h0 - (TAB_ROW_H + TAB_ROW_GAP),
+                format!(
+                    "height {h0}->{h1} top {panel_before:?}->{panel_after:?} {what} before[{detail_before}] after[{detail}]"
+                ),
+            );
+            tabs_shot("tabs-after-close", &after);
+            harness::on_main(|ctl| ctl.hide_overlay());
+        }
+        None => c.check("tabs-after-close", false, "后台页按 W 没有发出关闭"),
+    }
+
+    // fallback：读不到标签时回退的窗口列表，先显示回退提示，提示消退后为带上下箭头的按键提示。
+    let items: Vec<Item> = ["Spreadsheet", "Notes"]
+        .iter()
+        .enumerate()
+        .map(|(i, app)| Item {
+            id: ItemId::Window(900 + i as u64),
+            app: (*app).into(),
+            app_name: (*app).into(),
+            icon_path: String::new(),
+            title: format!("{app} window"),
+            badge: None,
+            windowless: false,
+            size: Some((800, 600)),
+            capturable: false,
+            other_desktop: false,
+            windows: 1,
+            by_app: false,
+            raise_also: Vec::new(),
+        })
+        .collect();
+    let session = Session::open(items, false, false, columns(&display, 2)).expect("至少一项");
+    let mut m = overlay_model(
+        &session,
+        true,
+        cfg!(windows),
+        &display,
+        Style::List,
+        Lang::Zh,
+    );
+    m.hint = Some(i18n::FALLBACK_HINT.text(Lang::Zh));
+    m.arrows = true;
+    m.prompt = Some(i18n::TABS_UNAVAILABLE.text(Lang::Zh).to_owned());
+    m.layout = style_layout(&m, 0, Some(m.selected));
+    let (parts_a, placed_a, detail_a) = tabs_frame_check(&m);
+    tabs_shot("fallback-notice", &m);
+    harness::on_main(|ctl| ctl.hide_overlay());
+    m.prompt = None;
+    m.layout = style_layout(&m, 0, Some(m.selected));
+    let (parts_b, placed_b, detail_b) = tabs_frame_check(&m);
+    tabs_shot("fallback", &m);
+    harness::on_main(|ctl| ctl.hide_overlay());
+    let (a_ok, a_what) = parts_ok(
+        &parts_a,
+        &words(&["prompt"]),
+        &["arrows", "hint", "heading", "tab:"],
+    );
+    let (b_ok, b_what) = parts_ok(
+        &parts_b,
+        &words(&["hint", "arrows"]),
+        &["prompt", "heading"],
+    );
+    c.check(
+        "fallback",
+        placed_a && placed_b && a_ok && b_ok,
+        format!("notice[{a_what} {detail_a}] settled[{b_what} {detail_b}]"),
+    );
+}
+
+/// 显示 `m` 并核对，返回 (画出的部件, 位置通过, 说明)：面板左上角为 `screen.x + (screen.w − 宽) / 2`、
+/// `screen.y + top`（没有 `top` 时垂直居中）、底边不超出屏幕；可见项相对面板左上角的位置与排布相差不超过 1 物理像素，
+/// 不可见项没有位置。坐标为平台坐标（macOS 为点，面板原点按模型推算；Windows 为物理像素，取实测面板框，排布乘缩放）。
+/// 浮层留着供截图，由调用方隐藏。
+fn tabs_frame_check(m: &tabtile_core::switcher::OverlayModel) -> (Vec<String>, bool, String) {
+    let n = m.tiles.len();
+    let model = m.clone();
+    let (shown, parts, tiles) = harness::on_main(move |ctl| {
+        let shown = ctl.show_overlay(&model, &vec![None; n]).is_some();
+        let tiles: Vec<Option<tabtile_platform::Rect>> =
+            (0..n).map(tabtile_platform::overlay_tile_frame).collect();
+        (shown, tabtile_platform::overlay_parts(), tiles)
+    });
+    let Some(l) = m.layout.as_ref() else {
+        return (parts, false, "没有排布".into());
+    };
+    let Some((px, py)) = tabs_panel_origin(m) else {
+        return (parts, false, "取不到面板位置".into());
+    };
+    let k = if cfg!(windows) { m.scale } else { 1.0 };
+    let s = m.screen;
+    let (sx, sy, sw, sh) = (
+        f64::from(s.x),
+        f64::from(s.y),
+        f64::from(s.w),
+        f64::from(s.h),
+    );
+    let want_x = sx + (sw - l.width * k) / 2.0;
+    let want_y = match m.top {
+        Some(top) => sy + top * k,
+        None => sy + (sh - l.height * k) / 2.0,
+    };
+    let near = |a: f64, b: f64| (a - b).abs() <= 1.0;
+    let placed = near(px, want_x) && near(py, want_y) && py + l.height * k <= sy + sh + 1.0;
+    let bad: Vec<usize> = (0..n)
+        .filter(|&i| match (&tiles[i], &l.items[i]) {
+            (Some(g), Some(b)) => {
+                let f = b.frame;
+                !(near(f64::from(g.x) - px, f.x * k)
+                    && near(f64::from(g.y) - py, f.y * k)
+                    && near(f64::from(g.w), f.w * k)
+                    && near(f64::from(g.h), f.h * k))
+            }
+            (None, None) => false,
+            _ => true,
+        })
+        .collect();
+    (
+        parts,
+        shown && placed && bad.is_empty(),
+        format!("panel=({px:.0},{py:.0}) want=({want_x:.0},{want_y:.0}) bad_items={bad:?}"),
+    )
+}
+
+/// 浮层面板左上角（平台坐标）：macOS 按模型推算（`mac_switcher::panel_origin`），Windows 取实测面板框。
+fn tabs_panel_origin(m: &tabtile_core::switcher::OverlayModel) -> Option<(f64, f64)> {
+    #[cfg(target_os = "macos")]
+    {
+        Some(crate::mac_switcher::panel_origin(m))
+    }
+    #[cfg(windows)]
+    {
+        let _ = m;
+        harness::on_main(|_| tabtile_platform::overlay_frame())
+            .map(|p| (f64::from(p.x), f64::from(p.y)))
+    }
+}
+
+/// 浮层面板上沿（平台坐标），见 `tabs_panel_origin`。
+fn tabs_panel_top(m: &tabtile_core::switcher::OverlayModel) -> Option<f64> {
+    tabs_panel_origin(m).map(|(_, y)| y)
+}
+
+/// 截下当前浮层面板：macOS 存到 `/tmp/tt-diag/shots/<name>.png`（四周多留 16 点），Windows 存到日志目录的
+/// `shots-<name>.bmp`，都只截面板这一块。截不到时不影响用例。
+fn tabs_shot(name: &str, m: &tabtile_core::switcher::OverlayModel) {
+    #[cfg(target_os = "macos")]
+    {
+        let (Some(l), Some((x, y))) = (m.layout.as_ref(), tabs_panel_origin(m)) else {
+            return;
+        };
+        let dir = "/tmp/tt-diag/shots";
+        let _ = std::fs::create_dir_all(dir);
+        let r = format!(
+            "-R{},{},{},{}",
+            (x - 16.0).round(),
+            (y - 16.0).round(),
+            (l.width + 32.0).round(),
+            (l.height + 32.0).round()
+        );
+        let _ = std::process::Command::new("screencapture")
+            .args(["-x", &r, &format!("{dir}/{name}.png")])
+            .status();
+    }
+    #[cfg(windows)]
+    {
+        let _ = m;
+        if let Some(r) = harness::on_main(|_| tabtile_platform::overlay_frame()) {
+            let px = crate::win_switcher::capture(r);
+            let _ = crate::win_switcher::save_bmp(
+                &format!(r"\\Mac\xwlogs\shots-{name}.bmp"),
+                r.w,
+                r.h,
+                &px,
+            );
+        }
+    }
+}
+
 /// 常驻程序就绪的等待上限。
 const READY: Duration = Duration::from_secs(5);
 /// 单个动作生效的等待上限。
