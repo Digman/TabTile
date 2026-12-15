@@ -463,11 +463,22 @@ impl Target {
         }
     }
 
-    /// 写一次外框：移动只写位置；调整大小先写尺寸，读回应用实际接受的尺寸（可能被它的最小或最大尺寸改写），
-    /// 再按实际尺寸靠住对边写位置，否则缩过应用的最小尺寸时对边会跟着移动。读不到尺寸时：尺寸写入成功就按请求尺寸
-    /// 写位置（应用接受了请求尺寸的常见情况）；写入也失败，且位置取决于尺寸时（抓左边或上边），这一帧不写位置。
-    fn apply(&self, mut r: Rect) {
-        if self.kind == DragKind::Resize {
+    /// 写一次外框：移动只写位置；调整大小见 `apply_resize`。
+    fn apply(&self, r: Rect) {
+        let position = |x: i32, y: i32| {
+            ax::set_position(
+                &self.win.0,
+                CGPoint {
+                    x: f64::from(x),
+                    y: f64::from(y),
+                },
+            )
+        };
+        if self.kind == DragKind::Move {
+            position(r.x, r.y);
+            return;
+        }
+        let resize = || {
             let wrote = ax::set_size(
                 &self.win.0,
                 CGSize {
@@ -475,21 +486,11 @@ impl Target {
                     height: f64::from(r.h),
                 },
             );
-            let actual = ax::size(&self.win.0)
+            ax::size(&self.win.0)
                 .map(|s| (s.width.round() as i32, s.height.round() as i32))
-                .or(wrote.then_some((r.w, r.h)));
-            let Some(p) = anchored(r, self.grip, actual) else {
-                return;
-            };
-            r = p;
-        }
-        ax::set_position(
-            &self.win.0,
-            CGPoint {
-                x: f64::from(r.x),
-                y: f64::from(r.y),
-            },
-        );
+                .or(wrote.then_some((r.w, r.h)))
+        };
+        apply_resize(r, self.grip, resize, position);
     }
 
     /// 结束：恢复 `AXEnhancedUserInterface`。
@@ -498,6 +499,32 @@ impl Target {
             ax::set_bool(&self.app.0, "AXEnhancedUserInterface", true);
         }
     }
+}
+
+/// 调整大小时写一次外框 `r`。`resize` 写入请求尺寸并返回应用实际接受的尺寸（读不到时，写入成功按请求尺寸，否则为
+/// `None`）；`position` 写入位置并返回是否成功。先写尺寸，再按实际尺寸靠住对边写位置，否则缩过应用的最小尺寸时
+/// 对边会跟着移动；读不到尺寸且位置取决于尺寸时（抓左边或上边），这一帧不写位置。
+///
+/// 贴住屏幕底边或右边、向上或向左放大时，有些应用按旧原点限制新尺寸（2026-12-14 实测 Chrome：贴底时写更大的高度
+/// 不生效），上边或左边因此外扩不了。这时先把窗口移到目标原点腾出空间，再写一次尺寸；另一轴仍以实际尺寸为准，
+/// 重试仍未完全接受时按实际尺寸靠住对边。
+fn apply_resize(
+    r: Rect,
+    grip: Grip,
+    mut resize: impl FnMut() -> Option<(i32, i32)>,
+    mut position: impl FnMut(i32, i32) -> bool,
+) {
+    let Some(mut p) = anchored(r, grip, resize()) else {
+        return;
+    };
+    let room = (r.x.min(p.x), r.y.min(p.y));
+    if room != (p.x, p.y) && position(room.0, room.1) {
+        p = anchored(r, grip, resize()).unwrap_or(p);
+        if (p.x, p.y) == room {
+            return;
+        }
+    }
+    position(p.x, p.y);
 }
 
 /// 把操作交给写入线程（首次调用时启动它）。
@@ -544,5 +571,140 @@ fn write_loop(rx: &Receiver<Op>) {
             t.apply(r);
             std::thread::sleep(Duration::from_millis(DRAG_APPLY_MS));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tabtile_core::drag::grip_at;
+
+    // 模拟窗口只接受从当前原点到屏幕右下角的空间。
+    fn resize_at_screen_edge(start: Rect, grip: Grip, r: Rect) -> Rect {
+        let frame = Cell::new(start);
+        apply_resize(
+            r,
+            grip,
+            || {
+                let current = frame.get();
+                let w = r.w.min(start.right() - current.x);
+                let h = r.h.min(start.bottom() - current.y);
+                frame.set(Rect { w, h, ..current });
+                Some((w, h))
+            },
+            |x, y| {
+                frame.set(Rect {
+                    x,
+                    y,
+                    ..frame.get()
+                });
+                true
+            },
+        );
+        frame.get()
+    }
+
+    #[test]
+    fn grow_up_from_screen_bottom_while_shrinking_width() {
+        let start = Rect {
+            x: 0,
+            y: 293,
+            w: 1685,
+            h: 801,
+        };
+        let r = Rect {
+            x: 0,
+            y: 126,
+            w: 1635,
+            h: 968,
+        };
+        let grip = grip_at(start, start.right() - 1, start.y);
+        assert_eq!(resize_at_screen_edge(start, grip, r), r);
+    }
+
+    #[test]
+    fn grow_up_and_left_from_bottom_right() {
+        let start = Rect {
+            x: 300,
+            y: 200,
+            w: 500,
+            h: 400,
+        };
+        let r = Rect {
+            x: 100,
+            y: 80,
+            w: 700,
+            h: 520,
+        };
+        let grip = grip_at(start, start.x, start.y);
+        assert_eq!(resize_at_screen_edge(start, grip, r), r);
+    }
+
+    #[test]
+    fn top_left_resize_respects_minimum_and_maximum_sizes() {
+        let r = Rect {
+            x: -100,
+            y: 100,
+            w: 700,
+            h: 100,
+        };
+        let mut positions = Vec::new();
+        let mut sizes = [(500, 200), (600, 200)].into_iter();
+        apply_resize(
+            r,
+            grip_at(r, r.x, r.y),
+            || sizes.next(),
+            |x, y| {
+                positions.push((x, y));
+                true
+            },
+        );
+        assert_eq!(positions, [(-100, 0), (0, 0)]);
+    }
+
+    #[test]
+    fn shrinking_past_minimum_never_moves_the_opposite_edges() {
+        let r = Rect {
+            x: 200,
+            y: 150,
+            w: 150,
+            h: 100,
+        };
+        let mut calls = 0;
+        apply_resize(
+            r,
+            grip_at(r, r.x, r.y),
+            || {
+                calls += 1;
+                Some((300, 200))
+            },
+            |x, y| {
+                assert_eq!((x, y), (50, 50));
+                true
+            },
+        );
+        assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn failed_retry_restores_the_last_known_anchor() {
+        let r = Rect {
+            x: 10,
+            y: 50,
+            w: 600,
+            h: 400,
+        };
+        let mut sizes = [(600, 300)].into_iter();
+        let mut positions = Vec::new();
+        apply_resize(
+            r,
+            grip_at(r, 310, r.y),
+            || sizes.next(),
+            |x, y| {
+                positions.push((x, y));
+                true
+            },
+        );
+        assert_eq!(positions, [(10, 50), (10, 150)]);
     }
 }

@@ -257,6 +257,66 @@ fn min_size(c: &mut Cases, root: &Path, e: &Env) {
     close_host(MIN);
 }
 
+/// 调整大小碰到应用的最大尺寸（macOS）：贴住最大宽度的窗口从上边往外放大到超过最大高度，应用只接受到上限，
+/// 这时“腾出空间再重试”不起作用（见 `apply_resize`）；拖动中途与结束时都必须夹在上限，下边、左右两边不动。
+/// 上限外框 = 宿主声明的内容区最大尺寸加标题栏高度（由 `--frame-log` 记录的初始外框换算，同 `declared_min`）。
+#[cfg(target_os = "macos")]
+fn max_size(c: &mut Cases, root: &Path, e: &Env) {
+    const MAX: &str = "tabtile-drag-M";
+    let frame_log = root.join("tabtile-drag-M-frame.log");
+    let frame_arg = frame_log.to_string_lossy().into_owned();
+    let s = e.start;
+    let max_arg = format!("{}x{}", s.w, s.h);
+    if open_host(
+        root,
+        MAX,
+        &["--max-size", &max_arg, "--frame-log", &frame_arg],
+    )
+    .is_none()
+    {
+        c.check(
+            "resize_max_size_keeps_edge",
+            false,
+            "打不开带最大尺寸的宿主",
+        );
+        return;
+    }
+    let ceiling = std::fs::read_to_string(&frame_log)
+        .ok()
+        .and_then(|t| {
+            t.split_whitespace()
+                .nth(2)
+                .and_then(|h| h.parse::<i32>().ok())
+        })
+        .map(|h| s.h + h - 420);
+    place(MAX, s);
+    let placed = frame_of(MAX);
+    let from = (s.x + s.w / 2, s.y + 3);
+    let to = offset(from, 0, -200);
+    hold_mods(RESIZE, true);
+    input::mouse_hover(from.0, from.1, RESIZE);
+    steps(RESIZE, from, to);
+    std::thread::sleep(Duration::from_millis(150));
+    let mid = frame_of(MAX);
+    hold_mods(RESIZE, false);
+    std::thread::sleep(Duration::from_millis(300));
+    let got = frame_of(MAX);
+    let clamped = |g: Option<Rect>| {
+        g.zip(placed).zip(ceiling).is_some_and(|((g, p), h)| {
+            (g.bottom() - p.bottom()).abs() <= TOL
+                && (g.x - p.x).abs() <= TOL
+                && (g.w - p.w).abs() <= TOL
+                && (g.h - h).abs() <= TOL
+        })
+    };
+    c.check(
+        "resize_max_size_keeps_edge",
+        clamped(mid) && clamped(got),
+        format!("placed={placed:?} ceiling_h={ceiling:?} mid={mid:?} got={got:?}"),
+    );
+    close_host(MAX);
+}
+
 /// 不能调整大小的窗口用调整组合移动：不触发（`drag: skip fixed`），窗口不动。
 fn fixed(c: &mut Cases, root: &Path, e: &Env) {
     const FIXED: &str = "tabtile-drag-X";
@@ -1265,6 +1325,8 @@ pub fn drag_e2e() -> bool {
             default_cases(&mut c, &env);
             platform_cases(&mut c, &root, &env);
             min_size(&mut c, &root, &env);
+            #[cfg(target_os = "macos")]
+            max_size(&mut c, &root, &env);
             fixed(&mut c, &root, &env);
             // 拦截只应由本模块按需启停，不应被系统停用（停用通知处理不当会形成停用循环、占满主线程）。只有 macOS 有这一日志。
             #[cfg(target_os = "macos")]

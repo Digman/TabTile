@@ -2,6 +2,7 @@
 // 参数：
 //   --title <t>        可重复；默认创建一个窗口，标题 tabtile-itest-A
 //   --min-size WxH     设置 contentMinSize
+//   --max-size WxH     设置 contentMaxSize
 //   --fixed            窗口不可调整大小
 //   --fullscreen       启动 0.5 秒后让第一个窗口进入原生全屏
 //   --no-window        不创建窗口，但激活自己
@@ -38,6 +39,11 @@ if let s = value(after: "--min-size") {
     let parts = s.split(separator: "x").compactMap { Double($0) }
     if parts.count == 2 { minSize = NSSize(width: parts[0], height: parts[1]) }
 }
+var maxSize: NSSize? = nil
+if let s = value(after: "--max-size") {
+    let parts = s.split(separator: "x").compactMap { Double($0) }
+    if parts.count == 2 { maxSize = NSSize(width: parts[0], height: parts[1]) }
+}
 let fixed = args.contains("--fixed")
 
 var windows: [NSWindow] = []
@@ -52,6 +58,7 @@ func openWindow(_ title: String, _ k: Int) {
     window.tabbingMode = .disallowed
     window.collectionBehavior = [.fullScreenPrimary]
     if let m = minSize { window.contentMinSize = m }
+    if let m = maxSize { window.contentMaxSize = m }
     window.makeKeyAndOrderFront(nil)
     windows.append(window)
     if let path = value(after: "--frame-log") {
