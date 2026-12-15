@@ -733,7 +733,9 @@ impl App {
                 index: index(*f),
             })
             .collect();
-        ui.set_switcher_fields(ModelRc::new(VecModel::from(fields)));
+        if let Some(model) = sync_rows(&ui.get_switcher_fields(), fields) {
+            ui.set_switcher_fields(model);
+        }
         ui.set_switcher_position(match m.cfg.switcher.position {
             OverlayPosition::MouseScreen => 0,
             OverlayPosition::FocusedWindowScreen => 1,
@@ -812,10 +814,10 @@ fn display_row(m: &Model, r: &BindingRow, connected: bool) -> DisplayRow {
     }
 }
 
-/// 显示器页每秒轮询一次状态：行数不变时就地更新 `current` 的各行并返回 `None`（换掉整个模型会重建各行，
-/// 录制框随之失去焦点与悬停）；行数变了返回要换上的新模型。
-fn sync_rows(current: &ModelRc<DisplayRow>, rows: Vec<DisplayRow>) -> Option<ModelRc<DisplayRow>> {
-    match current.as_any().downcast_ref::<VecModel<DisplayRow>>() {
+/// 刷新列表行（显示器页每秒轮询、切换器改字段后）：行数不变时就地更新 `current` 的各行并返回 `None`
+/// （换掉整个模型会重建各行，焦点所在的录制框或下拉框随之销毁，焦点与悬停丢失）；行数变了返回要换上的新模型。
+fn sync_rows<T: Clone + 'static>(current: &ModelRc<T>, rows: Vec<T>) -> Option<ModelRc<T>> {
+    match current.as_any().downcast_ref::<VecModel<T>>() {
         Some(v) if v.row_count() == rows.len() => {
             for (i, r) in rows.into_iter().enumerate() {
                 v.set_row_data(i, r);

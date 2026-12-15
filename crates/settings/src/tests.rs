@@ -1376,6 +1376,93 @@ fn switcher_shows_only_applicable_toggle() {
     assert!(!ui.get_switcher_browser_tabs());
 }
 
+/// 用键盘改“应用范围”后焦点仍在该下拉框（编辑后的刷新不重建字段行）：下一次 Tab 落到随范围显示的开关，
+/// Shift+Tab 回到下拉框；在两种范围间来回切换，两个开关各自保留取值。
+#[test]
+fn switcher_scope_keyboard_keeps_focus() {
+    use slint::platform::Key;
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = zh_window();
+    let endpoint = tabtile_ipc::endpoint_for(Path::new(&format!(
+        "settings-scope-focus-test-{}",
+        std::process::id()
+    )));
+    let listener = tabtile_ipc::listen(&endpoint).unwrap();
+    let conn = conn::start(&endpoint, |_| {}, || {}).unwrap();
+    // 每次编辑都发整份配置：对端持续读走，套接字缓冲区写满后发送会阻塞界面线程。
+    let (_tx, mut rx) = listener.accept().unwrap();
+    std::thread::spawn(move || while let Ok(Some(_)) = rx.recv::<ClientMsg>() {});
+    APP.with_borrow_mut(|a| *a = Some(App::new(&ui, conn, Lang::Zh)));
+    with_app(|a| {
+        a.on_msg(ServerMsg::Hello {
+            protocol: tabtile_ipc::PROTOCOL,
+        })
+    });
+    let mut cfg = Config::default();
+    cfg.switcher.sets[0].apps = AppScope::Current;
+    cfg.switcher.sets[0].group_by_app = true;
+    let state = tabtile_ipc::State {
+        lang: Lang::Zh,
+        config: tabtile_core::config::to_value(&cfg),
+        conflicts: vec![],
+        paused: false,
+        accessibility: Some(true),
+        screen_capture: Some(true),
+        login_item: LoginState::Off,
+        version: String::new(),
+        config_path: String::new(),
+        app_names: Default::default(),
+        config_notice: None,
+        update: Default::default(),
+        displays: vec![],
+    };
+    with_app(|a| {
+        a.on_msg(ServerMsg::State {
+            ack: None,
+            state: Box::new(state),
+        })
+    });
+    // 与正式接线相同：改动交给 App 写入配置，再按新配置刷新界面。
+    ui.on_switcher_field_changed(|f, i| {
+        with_app(|a| {
+            let field = SET_FIELDS[usize::try_from(f).unwrap()].0;
+            let i = usize::try_from(i).unwrap();
+            a.edit(move |c| set_field(c, 0, field, i));
+        })
+    });
+    ui.on_switcher_group_toggled(|on| with_app(|a| a.edit(move |c| set_group_by_app(c, 0, on))));
+    ui.on_switcher_browser_tabs_toggled(|on| {
+        with_app(|a| a.edit(move |c| set_browser_tabs(c, 0, on)))
+    });
+    ui.set_page(6);
+    ui.show().unwrap();
+    assert!(tab_to(&ui, "应用范围"));
+    // 当前应用 → 全部：合并行出现，焦点仍在下拉框，Tab 后空格切换的是合并开关。
+    press_key(&ui, Key::UpArrow);
+    assert!(!ui.get_switcher_apps_current());
+    assert_eq!(focused_label(&ui).as_deref(), Some("应用范围"));
+    press_key(&ui, Key::Tab);
+    press_key(&ui, Key::Space);
+    assert!(!ui.get_switcher_group());
+    press_key(&ui, Key::Backtab);
+    assert_eq!(focused_label(&ui).as_deref(), Some("应用范围"));
+    // 全部 → 当前应用：标签页行出现，Tab 后空格切换的是标签页开关；合并开关保持刚才关掉的状态。
+    press_key(&ui, Key::DownArrow);
+    assert!(ui.get_switcher_apps_current());
+    assert_eq!(focused_label(&ui).as_deref(), Some("应用范围"));
+    press_key(&ui, Key::Tab);
+    press_key(&ui, Key::Space);
+    assert!(!ui.get_switcher_browser_tabs());
+    press_key(&ui, Key::Backtab);
+    assert_eq!(focused_label(&ui).as_deref(), Some("应用范围"));
+    // 当前应用 → 除当前应用外：合并行回来且仍为关。
+    press_key(&ui, Key::DownArrow);
+    assert!(!ui.get_switcher_apps_current());
+    assert!(!ui.get_switcher_group());
+    assert_eq!(focused_label(&ui).as_deref(), Some("应用范围"));
+    APP.with_borrow_mut(|a| *a = None);
+}
+
 /// 例外应用两张表都为空时，各有一句空状态说明，两组添加按钮都在。
 #[test]
 fn exceptions_empty_state_offers_add() {
@@ -1510,13 +1597,21 @@ fn welcome_lists_shortcuts_as_keycaps() {
     );
 }
 
-/// 当前键盘焦点所在元素的可访问名称。
+/// 当前键盘焦点所在元素的可访问名称；焦点落在控件内部无名称的元素上（如下拉按钮的 `FocusScope`）时取最近的有名称的上级。
 fn focused_label(ui: &AppWindow) -> Option<String> {
     use i_slint_core::accessibility::AccessibleStringProperty;
+    use i_slint_core::item_tree::ParentItemTraversalMode;
     let inner = i_slint_core::window::WindowInner::from_pub(ui.window());
-    let item = inner.focus_item.borrow().upgrade()?;
-    item.accessible_string_property(AccessibleStringProperty::Label)
-        .map(|s| s.to_string())
+    let mut item = inner.focus_item.borrow().upgrade()?;
+    loop {
+        if let Some(label) = item
+            .accessible_string_property(AccessibleStringProperty::Label)
+            .filter(|s| !s.is_empty())
+        {
+            return Some(label.to_string());
+        }
+        item = item.parent_item(ParentItemTraversalMode::StopAtPopups)?;
+    }
 }
 
 /// 连按 Tab（最多 80 次），直到焦点落在可访问名称为 `label` 的元素上。
