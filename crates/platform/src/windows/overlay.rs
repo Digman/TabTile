@@ -12,30 +12,31 @@ use std::time::Instant;
 use tabtile_core::switcher::{
     BADGE_H, BADGE_RADIUS, CARD_HEAD, CARD_HEAD_GAP, CARD_PAD, FOOTER_GAP, GAP, ICON_BADGE_INSET,
     ICON_BADGE_MAX_W, ICON_INSET, LINE_H, LIST_ICON, NAME_H, NAME_MIN_W, OverlayTheme, PADDING,
-    PanelLayout, RING_INSET, RING_RADIUS, RING_WIDTH, ROW_H, Rgba, Style, TILE, TITLE_H,
-    icons_height, icons_row_y, icons_view, overlay_theme, pill_width,
+    PanelLayout, RING_INSET, RING_RADIUS, RING_WIDTH, ROW_H, Rgba, Style, TABS_HEAD_H, TILE,
+    TITLE_H, TabLine, icons_height, icons_row_y, icons_view, middle_ellipsis, overlay_theme,
+    pill_width,
 };
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D_RECT_F, D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_GRADIENT_STOP,
-    D2D1_PIXEL_FORMAT,
+    D2D_RECT_F, D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_HOLLOW,
+    D2D1_FIGURE_END_OPEN, D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_BITMAP_PROPERTIES, D2D1_DRAW_TEXT_OPTIONS_CLIP,
-    D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, D2D1_EXTEND_MODE_CLAMP,
+    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_BITMAP_PROPERTIES, D2D1_CAP_STYLE_ROUND,
+    D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, D2D1_EXTEND_MODE_CLAMP,
     D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_FEATURE_LEVEL_DEFAULT, D2D1_GAMMA_2_2,
-    D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_RENDER_TARGET_PROPERTIES,
+    D2D1_LINE_JOIN_ROUND, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_RENDER_TARGET_PROPERTIES,
     D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1_RENDER_TARGET_USAGE_NONE, D2D1_ROUNDED_RECT,
-    D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateFactory, ID2D1Bitmap, ID2D1DCRenderTarget,
-    ID2D1Factory, ID2D1SolidColorBrush,
+    D2D1_STROKE_STYLE_PROPERTIES, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateFactory,
+    ID2D1Bitmap, ID2D1DCRenderTarget, ID2D1Factory, ID2D1SolidColorBrush,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
     DWRITE_FONT_WEIGHT, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_WEIGHT_NORMAL,
-    DWRITE_MEASURING_MODE_NATURAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_CENTER,
-    DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_METRICS, DWRITE_TRIMMING,
-    DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory,
-    IDWriteFactory, IDWriteTextFormat,
+    DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_MEASURING_MODE_NATURAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_METRICS,
+    DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP,
+    DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::{
@@ -64,6 +65,12 @@ use crate::{Bitmap, Event, OverlayModel, OverlayMouse, PreviewKind, Rect};
 
 /// 面板最小宽度：放得下按键提示一行。
 const MIN_WIDTH: f32 = 380.0;
+/// 底部按键提示前的上下箭头（逻辑单位）：各宽、高、线宽，两箭头间距，与文字的间距。
+const ARROW_W: f32 = 7.0;
+const ARROW_H: f32 = 10.0;
+const ARROW_LINE: f32 = 1.5;
+const ARROW_GAP: f32 = 2.0;
+const ARROW_TEXT_GAP: f32 = 4.0;
 
 /// 面板大小的绘制表面：隐藏时整体释放（屏幕编号角标也用它）。
 pub(super) struct Surface {
@@ -98,6 +105,8 @@ struct Overlay {
     moved: bool,
     /// 本次显示时的光标屏幕位置：浮层出现在静止光标下时系统也会补发鼠标移动消息，位置没变的不算移动。
     cursor_at_show: Option<(i32, i32)>,
+    /// 标签列表最近一次重排时的光标屏幕位置：重排会让静止光标下换成别的行，光标移开之前的移动消息不发悬停。
+    still_at: Option<(i32, i32)>,
     /// 缩略图样式下注册在本窗口上的 DWM 缩略图。
     thumbs: DwmThumbs<Dwm>,
     /// 缩略图样式各项预览框相对面板左上角的位置（物理像素，不可见为 None）。
@@ -275,6 +284,7 @@ fn create() -> Option<Overlay> {
             hover: None,
             moved: false,
             cursor_at_show: None,
+            still_at: None,
             thumbs: DwmThumbs::new(Dwm),
             preview_frames: Vec::new(),
             kinds: Vec::new(),
@@ -614,6 +624,8 @@ struct Paint {
     ring_fill: D2D1_COLOR_F,
     /// 角标底板。
     badge: D2D1_COLOR_F,
+    /// 外轮廓色，也用于标签列表段头的细线。
+    outline: D2D1_COLOR_F,
 }
 
 /// 标题列表样式（必须在 BeginDraw 与 EndDraw 之间调用）：行的位置取排布（逻辑单位乘 `s`）；行内左侧小图标，
@@ -722,6 +734,275 @@ fn draw_list(
     )
 }
 
+/// 描若干折线（每条一串点，物理像素）：`width` 宽、`c` 色，圆头圆角，不填充。必须在 BeginDraw 与 EndDraw 之间调用。
+fn stroke(
+    t: &ID2D1DCRenderTarget,
+    strokes: &[&[(f32, f32)]],
+    width: f32,
+    c: D2D1_COLOR_F,
+) -> windows::core::Result<()> {
+    let pt = |(x, y): (f32, f32)| Vector2 { X: x, Y: y };
+    // SAFETY: 调用方保证处于 BeginDraw 与 EndDraw 之间；工厂取自同一绘制目标，几何在 Close 之后才使用。
+    unsafe {
+        let factory = t.GetFactory()?;
+        let path = factory.CreatePathGeometry()?;
+        let sink = path.Open()?;
+        for points in strokes {
+            let Some((&first, rest)) = points.split_first() else {
+                continue;
+            };
+            sink.BeginFigure(pt(first), D2D1_FIGURE_BEGIN_HOLLOW);
+            sink.AddLines(&rest.iter().map(|&p| pt(p)).collect::<Vec<_>>());
+            sink.EndFigure(D2D1_FIGURE_END_OPEN);
+        }
+        sink.Close()?;
+        let style = factory.CreateStrokeStyle(
+            &D2D1_STROKE_STYLE_PROPERTIES {
+                startCap: D2D1_CAP_STYLE_ROUND,
+                endCap: D2D1_CAP_STYLE_ROUND,
+                lineJoin: D2D1_LINE_JOIN_ROUND,
+                ..Default::default()
+            },
+            None,
+        )?;
+        t.DrawGeometry(&path, &t.CreateSolidColorBrush(&c, None)?, width, &style);
+    }
+    Ok(())
+}
+
+/// 标签列表（必须在 BeginDraw 与 EndDraw 之间调用），元素与 macOS 相同，位置取排布（逻辑单位乘 `s`）：顶部条左侧为
+/// 浏览器图标与“… 标签页”（16 半粗），右侧为位置（13 号次文字色）；段头为窗口轮廓、名称（13 中等）、细线与标签数
+/// （12 号次文字色）；标签行左右各留 12，依次为序号（13 号右对齐，列宽按全部行中最长序号实测、不小于 22，选中行用
+/// 选中色）、间距 14、标题（15 号，放不下时中间省略）、已知当前标签的行尾对勾与“当前”（12 号次文字色）；选中行 2 宽
+/// 描边加浅填充；溢出时右内边距里有滚动条；底部为提示行。只画可见行，画出的部件名记到 `PARTS`（见 `overlay_parts`）。
+fn draw_tabs(
+    t: &ID2D1DCRenderTarget,
+    dwrite: &IDWriteFactory,
+    model: &OverlayModel,
+    l: &PanelLayout,
+    icons: &[Option<Arc<Bitmap>>],
+    p: Paint,
+) -> windows::core::Result<()> {
+    let s = p.s;
+    let px = |v: f64| v as f32 * s;
+    let footer =
+        |t: &ID2D1DCRenderTarget| draw_footer(t, dwrite, model, l.footer_y.map(px), px(l.width), p);
+    let fmt = |size: f32, weight| text_format(dwrite, size * s, false, weight);
+    let formats = (|| {
+        Some((
+            fmt(16.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?,
+            fmt(13.0, DWRITE_FONT_WEIGHT_NORMAL)?,
+            fmt(13.0, DWRITE_FONT_WEIGHT_MEDIUM)?,
+            fmt(12.0, DWRITE_FONT_WEIGHT_NORMAL)?,
+            fmt(15.0, DWRITE_FONT_WEIGHT_NORMAL)?,
+        ))
+    })();
+    let (Some(view), Some((head_f, f13, section_f, f12, title_f))) = (model.tabs.as_ref(), formats)
+    else {
+        return footer(t);
+    };
+    let part = |name: String| PARTS.with_borrow_mut(|parts| parts.push(name));
+    let width = |text: &str, f: &IDWriteTextFormat| text_width(dwrite, text, f).ceil();
+    // SAFETY: 调用方保证处于 BeginDraw 与 EndDraw 之间；参数均有效。
+    unsafe {
+        let brush = |c: D2D1_COLOR_F| t.CreateSolidColorBrush(&c, None);
+
+        // 顶部条：图标 30、间距 10、标题；位置右对齐，标题宽度扣到位置之前 12。
+        let (pad, head_h) = (px(PADDING), px(TABS_HEAD_H));
+        draw_icon(
+            t,
+            icons.first().and_then(|b| b.as_deref()),
+            model.tiles.first().map_or("", |x| x.app_name.as_str()),
+            rect_f(pad, pad, head_h, head_h),
+            7.0 * s,
+            (
+                text_format(dwrite, 16.0 * s, true, DWRITE_FONT_WEIGHT_NORMAL).as_ref(),
+                p.fg,
+            ),
+            1.0,
+        )?;
+        let right = px(l.width) - pad;
+        let pos_w = width(&view.position, &f13);
+        draw_text(
+            t,
+            &view.position,
+            &f13,
+            rect_f(right - pos_w, pad, pos_w, head_h),
+            &brush(p.fg2)?,
+        );
+        part("position".into());
+        let head_x = pad + head_h + 10.0 * s;
+        draw_text(
+            t,
+            &view.heading,
+            &head_f,
+            rect_f(
+                head_x,
+                pad,
+                (right - pos_w - 12.0 * s - head_x).max(0.0),
+                head_h,
+            ),
+            &brush(p.fg)?,
+        );
+        part("heading".into());
+
+        // 段头：窗口轮廓 16、间距 8、名称；标签数右对齐；名称与标签数之间是细线（两侧各留 10）。
+        for &(li, b) in &l.sections {
+            let Some(TabLine::Section { label, count }) = view.lines.get(li) else {
+                continue;
+            };
+            let (x, y, w, h) = (px(b.x), px(b.y), px(b.w), px(b.h));
+            let (gx, gy) = (x + 12.0 * s, y + (h - 14.0 * s) / 2.0);
+            let outline = D2D1_ROUNDED_RECT {
+                rect: rect_f(gx + 0.5 * s, gy + 0.5 * s, 15.0 * s, 13.0 * s),
+                radiusX: 2.5 * s,
+                radiusY: 2.5 * s,
+            };
+            let glyph = brush(p.fg2)?;
+            t.DrawRoundedRectangle(&outline, &glyph, 1.2 * s, None);
+            t.DrawLine(
+                Vector2 {
+                    X: gx + 0.5 * s,
+                    Y: gy + 4.5 * s,
+                },
+                Vector2 {
+                    X: gx + 15.5 * s,
+                    Y: gy + 4.5 * s,
+                },
+                &glyph,
+                1.2 * s,
+                None,
+            );
+            let label_x = gx + 16.0 * s + 8.0 * s;
+            let count_w = if count.is_empty() {
+                0.0
+            } else {
+                width(count, &f12)
+            };
+            let count_x = x + w - 12.0 * s - count_w;
+            let label_w = width(label, &section_f)
+                .min(count_x - 20.0 * s - label_x)
+                .max(0.0);
+            draw_text(
+                t,
+                label,
+                &section_f,
+                rect_f(label_x, y, label_w, h),
+                &brush(p.fg)?,
+            );
+            part(format!("section:{li}"));
+            if !count.is_empty() {
+                draw_text(t, count, &f12, rect_f(count_x, y, count_w, h), &glyph);
+                part(format!("count:{li}"));
+            }
+            let (rx0, rx1) = (
+                label_x + label_w + 10.0 * s,
+                if count.is_empty() {
+                    x + w - 12.0 * s
+                } else {
+                    count_x - 10.0 * s
+                },
+            );
+            if rx1 > rx0 {
+                t.FillRectangle(
+                    &rect_f(rx0, (y + h / 2.0).round(), rx1 - rx0, 1.0),
+                    &brush(p.outline)?,
+                );
+            }
+        }
+
+        // 标签行：序号列按全部行中最长的序号定宽。
+        let mut info = vec![(None, false); model.tiles.len()];
+        for line in &view.lines {
+            if let TabLine::Tab {
+                tile,
+                number,
+                active,
+            } = line
+                && let Some(slot) = info.get_mut(*tile)
+            {
+                *slot = (*number, *active);
+            }
+        }
+        let longest = info.iter().filter_map(|(n, _)| *n).max().unwrap_or(1);
+        let num_w = width(&longest.to_string(), &f13).max(22.0 * s);
+        let active_text = tabtile_core::i18n::TAB_ACTIVE.text(model.lang);
+        let active_w = width(active_text, &f12);
+        for (i, (tile, b)) in model.tiles.iter().zip(&l.items).enumerate() {
+            let Some(b) = b else { continue };
+            let (x, y, w, h) = (px(b.frame.x), px(b.frame.y), px(b.frame.w), px(b.frame.h));
+            let selected = i == model.selected;
+            if selected {
+                let row = D2D1_ROUNDED_RECT {
+                    rect: rect_f(x, y, w, h),
+                    radiusX: 10.0 * s,
+                    radiusY: 10.0 * s,
+                };
+                t.FillRoundedRectangle(&row, &brush(p.ring_fill)?);
+                t.DrawRoundedRectangle(&row, &brush(p.ring)?, 2.0 * s, None);
+            }
+            part(format!("tab:{i}"));
+            let (number, active) = info[i];
+            if let Some(n) = number {
+                let text = n.to_string();
+                let nw = width(&text, &f13);
+                draw_text(
+                    t,
+                    &text,
+                    &f13,
+                    rect_f(x + 12.0 * s + num_w - nw, y, nw, h),
+                    &brush(if selected { p.ring } else { p.fg2 })?,
+                );
+                part(format!("number:{i}"));
+            }
+            let mut text_right = x + w - 12.0 * s;
+            if active {
+                let label_x = x + w - 12.0 * s - active_w;
+                draw_text(
+                    t,
+                    active_text,
+                    &f12,
+                    rect_f(label_x, y, active_w, h),
+                    &brush(p.fg2)?,
+                );
+                let (cx, cy) = (label_x - 4.0 * s - 14.0 * s, y + (h - 14.0 * s) / 2.0);
+                let at = |u: f32, v: f32| (cx + u * s, cy + v * s);
+                stroke(
+                    t,
+                    &[&[at(2.5, 7.5), at(5.5, 10.5), at(11.5, 3.5)]],
+                    1.5 * s,
+                    p.fg2,
+                )?;
+                part(format!("check:{i}"));
+                text_right = cx - 12.0 * s;
+            }
+            let title_x = x + 12.0 * s + num_w + 14.0 * s;
+            let title_w = (text_right - title_x).max(0.0);
+            let title = middle_ellipsis(&tile.title, f64::from(title_w), |t| {
+                f64::from(text_width(dwrite, t, &title_f))
+            });
+            draw_text(
+                t,
+                &title,
+                &title_f,
+                rect_f(title_x, y, title_w, h),
+                &brush(p.fg)?,
+            );
+        }
+
+        if let Some(b) = l.scroll_thumb {
+            let thumb = D2D1_ROUNDED_RECT {
+                rect: rect_f(px(b.x), px(b.y), px(b.w), px(b.h)),
+                radiusX: px(b.w) / 2.0,
+                radiusY: px(b.w) / 2.0,
+            };
+            t.FillRoundedRectangle(&thumb, &brush(D2D1_COLOR_F { a: 0.45, ..p.fg2 })?);
+            part("thumb".into());
+        }
+    }
+    footer(t)
+}
+
 /// 面板顶部的标题行（必须在 BeginDraw 与 EndDraw 之间调用）：16 号中等字重、主文字色、居中，超宽时末尾省略；
 /// `width` 为面板宽（物理像素）。应用图标与缩略图样式共用。
 fn draw_title(
@@ -748,8 +1029,9 @@ fn draw_title(
     Ok(())
 }
 
-/// 面板底部一行（必须在 BeginDraw 与 EndDraw 之间调用，三种样式共用）：Q 的确认提示优先，否则按键提示；
-/// `y` 为这一行的顶边、`width` 为面板宽（均为物理像素），`y` 为 None 时不画。
+/// 面板底部一行（必须在 BeginDraw 与 EndDraw 之间调用，三种样式共用）：Q 的确认提示优先，否则按键提示，
+/// 模型要求时（`arrows`）按键提示前画上下箭头、与文字一起居中；`y` 为这一行的顶边、`width` 为面板宽（均为物理像素），
+/// `y` 为 None 时不画。
 fn draw_footer(
     t: &ID2D1DCRenderTarget,
     dwrite: &IDWriteFactory,
@@ -771,15 +1053,53 @@ fn draw_footer(
         return Ok(());
     };
     let pad = PADDING as f32 * s;
+    let line_h = LINE_H as f32 * s;
     // SAFETY: 调用方保证处于 BeginDraw 与 EndDraw 之间；参数均有效。
     let brush = unsafe { t.CreateSolidColorBrush(&c, None) }?;
-    draw_text(
-        t,
-        text,
-        &f,
-        rect_f(pad, y, width - 2.0 * pad, LINE_H as f32 * s),
-        &brush,
-    );
+    let leading = text_format(dwrite, size * s, false, DWRITE_FONT_WEIGHT_NORMAL);
+    match leading.filter(|_| model.prompt.is_none() && model.arrows) {
+        // 箭头与文字作为一组居中：组宽 = 两箭头 + 间距 + 与文字的间距 + 实测字宽。
+        Some(lf) => {
+            let (w, h, d) = (ARROW_W * s, ARROW_H * s, (ARROW_W + ARROW_GAP) * s);
+            let arrows_w = w + d;
+            let room = width - 2.0 * pad - arrows_w - ARROW_TEXT_GAP * s;
+            let tw = text_width(dwrite, text, &lf).ceil().min(room);
+            let x = ((width - (arrows_w + ARROW_TEXT_GAP * s + tw)) / 2.0).round();
+            let top = y + (line_h - h) / 2.0;
+            let m = ARROW_LINE * s / 2.0;
+            let at = |u: f32, v: f32| (x + u, top + v);
+            stroke(
+                t,
+                &[
+                    &[at(w / 2.0, h - m), at(w / 2.0, m)],
+                    &[at(m, w / 2.0), at(w / 2.0, m), at(w - m, w / 2.0)],
+                    &[at(d + w / 2.0, m), at(d + w / 2.0, h - m)],
+                    &[
+                        at(d + m, h - w / 2.0),
+                        at(d + w / 2.0, h - m),
+                        at(d + w - m, h - w / 2.0),
+                    ],
+                ],
+                ARROW_LINE * s,
+                c,
+            )?;
+            PARTS.with_borrow_mut(|parts| parts.push("arrows".to_owned()));
+            draw_text(
+                t,
+                text,
+                &lf,
+                rect_f(x + arrows_w + ARROW_TEXT_GAP * s, y, tw, line_h),
+                &brush,
+            );
+        }
+        None => draw_text(
+            t,
+            text,
+            &f,
+            rect_f(pad, y, width - 2.0 * pad, line_h),
+            &brush,
+        ),
+    }
     let part = if model.prompt.is_some() {
         "prompt"
     } else {
@@ -1024,6 +1344,7 @@ fn render(
     let size = (width as i32, height as i32);
     // 垂直方向居中所依据的高度：新样式为面板自身的高度；应用图标样式为带底部一行时的高度，底部一行出现或消失时
     // 面板只在下方伸缩，图标格在屏幕上的位置不变（否则指针不动时格子会换行，原地点击切到别的项）。
+    // 模型带 `top`（标签列表）时上沿为 `screen.y + top × 缩放`，关掉一行后面板只在下方收缩。
     let anchor_h = match styled {
         Some(_) => size.1,
         None => (icons_height(rows, true) as f32 * s).ceil() as i32,
@@ -1031,7 +1352,10 @@ fn render(
     let screen = model.screen;
     let frame = Rect {
         x: screen.x + (screen.w - size.0) / 2,
-        y: screen.y + (screen.h - anchor_h) / 2,
+        y: screen.y
+            + model.top.map_or((screen.h - anchor_h) / 2, |top| {
+                (top as f32 * s).round() as i32
+            }),
         w: size.0,
         h: size.1,
     };
@@ -1122,6 +1446,7 @@ fn render(
         ring,
         ring_fill,
         badge: d2d(th.badge),
+        outline: d2d(th.outline),
     };
     // 应用图标样式里选中项下方的应用名：13 号、居中。
     let name_fmt = text_format(&o.dwrite, 13.0 * s, true, DWRITE_FONT_WEIGHT_NORMAL);
@@ -1184,6 +1509,9 @@ fn render(
             match styled {
                 Some(l) if model.style == Style::Thumbnails => {
                     return draw_thumbs(t, &o.dwrite, model, l, icons, palette, &live);
+                }
+                Some(l) if model.tabs.is_some() => {
+                    return draw_tabs(t, &o.dwrite, model, l, icons, palette);
                 }
                 Some(l) => return draw_list(t, &o.dwrite, model, l, icons, palette),
                 None => {}
@@ -1305,6 +1633,14 @@ fn render(
     }
 
     o.frame = Some(frame);
+    if model.tabs.is_some() {
+        o.hover = None;
+        let mut p = POINT::default();
+        // SAFETY: 输出参数为有效的 POINT。
+        o.still_at = unsafe { GetCursorPos(&mut p) }
+            .is_ok()
+            .then_some((p.x, p.y));
+    }
     if o.cursor_at_show.is_none() {
         let mut p = POINT::default();
         // SAFETY: 输出参数为有效的 POINT。
@@ -1387,6 +1723,7 @@ pub(crate) fn hide() {
         o.hover = None;
         o.moved = false;
         o.cursor_at_show = None;
+        o.still_at = None;
         o.thumbs.clear();
         o.preview_frames.clear();
         o.kinds.clear();
@@ -1403,6 +1740,12 @@ fn on_mouse(x: i32, y: i32, down: bool) {
         let at = o.frame.map(|f| (f.x + x, f.y + y));
         if !down && !o.moved && at.is_some() && at == o.cursor_at_show {
             return;
+        }
+        if !down {
+            if at.is_some() && at == o.still_at {
+                return;
+            }
+            o.still_at = None;
         }
         let hit = o.tiles.iter().position(|r| {
             r.is_some_and(|r| x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h)
