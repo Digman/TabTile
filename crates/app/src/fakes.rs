@@ -502,6 +502,13 @@ pub struct FakeSwitcherOps {
     pub journal: Journal,
     calls: RefCell<Vec<String>>,
     icon_requests: RefCell<Vec<Vec<String>>>,
+    tab_requests: RefCell<
+        Vec<(
+            u64,
+            tabtile_core::switcher::Browser,
+            Vec<tabtile_platform::WindowKey>,
+        )>,
+    >,
 }
 
 impl FakeSwitcherOps {
@@ -517,7 +524,19 @@ impl FakeSwitcherOps {
             journal: Journal::default(),
             calls: RefCell::new(Vec::new()),
             icon_requests: RefCell::new(Vec::new()),
+            tab_requests: RefCell::new(Vec::new()),
         }
+    }
+
+    /// 每次标签读取请求的会话号、浏览器与窗口（按请求顺序）。
+    pub fn tab_requests(
+        &self,
+    ) -> Vec<(
+        u64,
+        tabtile_core::switcher::Browser,
+        Vec<tabtile_platform::WindowKey>,
+    )> {
+        self.tab_requests.borrow().clone()
     }
 
     /// 切换与操作的调用记录。
@@ -600,6 +619,40 @@ impl crate::switcher::SwitcherOps for FakeSwitcherOps {
         self.journal.borrow_mut().push("allowed".into());
         self.capture_allowed.get()
     }
+
+    fn request_tabs(
+        &self,
+        token: u64,
+        browser: tabtile_core::switcher::Browser,
+        windows: Vec<tabtile_platform::WindowKey>,
+    ) {
+        self.tab_requests
+            .borrow_mut()
+            .push((token, browser, windows));
+    }
+
+    fn close_tab(
+        &self,
+        _token: u64,
+        _browser: tabtile_core::switcher::Browser,
+        target: tabtile_core::switcher::TabTarget,
+    ) {
+        self.calls
+            .borrow_mut()
+            .push(format!("close_tab({},{})", target.window, target.id.0));
+    }
+
+    fn switch_tab(
+        &self,
+        _token: u64,
+        _browser: tabtile_core::switcher::Browser,
+        tab: tabtile_core::switcher::TabRef,
+        select: bool,
+    ) {
+        self.calls
+            .borrow_mut()
+            .push(format!("switch_tab({},{},{select})", tab.window, tab.id.0));
+    }
 }
 
 /// 记录浮层与会话控制调用的切换器界面。
@@ -615,6 +668,15 @@ pub struct FakeUi {
     pub fail_show: bool,
     /// 预览开始与结束（`begin(会话,是否允许)`、`end(会话)`）的顺序记录；可与平台替身共用。
     pub journal: Journal,
+    /// `show_overlay` 依次返回的可见时刻；用完后返回 0。
+    pub(crate) frame_times: VecDeque<u64>,
+}
+
+impl FakeUi {
+    /// 让之后的一次 `show_overlay` 返回可见时刻 `t`（按入队顺序）。
+    pub fn push_frame_time(&mut self, t: u64) {
+        self.frame_times.push_back(t);
+    }
 }
 
 impl crate::switcher::SwitcherUi for FakeUi {
@@ -628,7 +690,7 @@ impl crate::switcher::SwitcherUi for FakeUi {
             return None;
         }
         self.shown.push(m.clone());
-        Some(0)
+        Some(self.frame_times.pop_front().unwrap_or(0))
     }
 
     fn hide_overlay(&mut self) {

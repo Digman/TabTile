@@ -335,6 +335,34 @@ pub fn prewarm_thumbnails() {
     thumbs::prewarm();
 }
 
+/// 读取浏览器 `browser` 各窗口 `windows` 的标签页；结果经 `Event::TabsRead` 异步投递，每次请求恰好一次，
+/// `token`（会话号）原样带回。必须在主线程调用。尚未接入读取：每个窗口都按读不了返回。
+pub fn request_tabs(token: u64, _browser: crate::Browser, windows: Vec<crate::WindowKey>) {
+    let reads = windows
+        .into_iter()
+        .map(|w| (w, crate::TabRead::Unreadable))
+        .collect();
+    mainq::run(move || {
+        event_loop::dispatch(crate::Event::TabsRead(crate::TabsReadData { token, reads }))
+    });
+}
+
+/// 关闭标签页 `target`；结果经 `Event::TabClosed` 异步投递，每次请求恰好一次。必须在主线程调用。
+/// 尚未接入关闭：一律按没关掉返回。
+pub fn close_tab(token: u64, _browser: crate::Browser, target: crate::TabTarget) {
+    mainq::run(move || {
+        event_loop::dispatch(crate::Event::TabClosed(crate::TabClosedData {
+            token,
+            target,
+            result: crate::TabClose::Failed,
+        }))
+    });
+}
+
+/// 切换到标签页 `tab`（`select` 为真时先在浏览器里选中它），核实成功后投递 `Event::TabSwitched`。
+/// 尚未接入切换：不做任何事。
+pub fn switch_tab(_token: u64, _browser: crate::Browser, _tab: crate::TabRef, _select: bool) {}
+
 /// 诊断：累计发起的截图数。
 pub fn thumb_capture_count() -> u64 {
     thumbs::capture_count()

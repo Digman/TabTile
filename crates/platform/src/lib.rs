@@ -243,6 +243,27 @@ pub enum Event {
         token: u32,
         shortcut: Option<tabtile_core::shortcut::Shortcut>,
     },
+    /// `request_tabs` 的结果，每次请求恰好一次。
+    TabsRead(TabsReadData),
+    /// `close_tab` 的结果，每次请求恰好一次。
+    TabClosed(TabClosedData),
+    /// `switch_tab` 核实目标标签已成为当前后，请切到它所在的窗口；核实不了时不投递。
+    TabSwitched(WindowKey),
+}
+
+/// 一次标签读取的结果：`token` 为请求时的会话号，`reads` 为各窗口的读取结果（顺序同请求）。
+#[derive(Debug)]
+pub struct TabsReadData {
+    pub token: u64,
+    pub reads: Vec<(WindowKey, TabRead)>,
+}
+
+/// 一次关闭标签页的结果：`token` 为请求时的会话号，`target` 为关闭目标。
+#[derive(Debug)]
+pub struct TabClosedData {
+    pub token: u64,
+    pub target: TabTarget,
+    pub result: TabClose,
 }
 
 /// 事件处理者（常驻程序实现）。在主线程上被调用，`ctl` 用于注册快捷键、设置菜单等。

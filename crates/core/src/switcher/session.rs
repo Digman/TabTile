@@ -73,6 +73,8 @@ pub struct Session {
     rows: Vec<usize>,
     mouse_moved: bool,
     quit_prompt: Option<(ItemId, u64)>,
+    /// 为 false 时 W/M/F/Q/H 一律忽略（标签读取失败后回退的窗口列表只切换窗口）。
+    actions: bool,
 }
 
 impl Session {
@@ -99,7 +101,13 @@ impl Session {
             rows,
             mouse_moved: false,
             quit_prompt: None,
+            actions: true,
         })
+    }
+
+    /// 停用操作键：之后 W/M/F/Q/H 一律忽略。
+    pub fn disable_actions(&mut self) {
+        self.actions = false;
     }
 
     /// 浮层每行个数变化（列表或屏幕变化后由调用方重算）：按等长行设置导航行。
@@ -183,7 +191,7 @@ impl Session {
                 NavKey::Up => self.vertical(false),
                 NavKey::Enter => vec![Output::SwitchTo(self.current())],
                 NavKey::Escape => vec![Output::Close],
-                NavKey::Action(_) if repeat => Vec::new(),
+                NavKey::Action(_) if repeat || !self.actions => Vec::new(),
                 NavKey::Action(action) => self.action(action, now_ms),
             },
             Input::Reopen => self.select((self.selected + 1) % len),
@@ -391,6 +399,27 @@ mod tests {
             }
         }
         m
+    }
+
+    #[test]
+    fn disabled_actions_ignore_wmfqh() {
+        let mut s = Session::open(items(&[1, 2, 3]), false, false, 3).unwrap();
+        s.disable_actions();
+        for action in [
+            ActionKey::Close,
+            ActionKey::Minimize,
+            ActionKey::Fullscreen,
+            ActionKey::Quit,
+            ActionKey::Hide,
+        ] {
+            assert_eq!(s.input(key(NavKey::Action(action), 0)), vec![]);
+        }
+        assert_eq!(s.quit_prompt(), None);
+        assert_eq!(s.input(key(NavKey::Next, 0)), vec![Output::Redraw]);
+        assert_eq!(
+            s.input(key(NavKey::Enter, 0)),
+            vec![Output::SwitchTo(ItemId::Window(3))]
+        );
     }
 
     #[test]

@@ -288,10 +288,11 @@ impl AppHandler {
         self.apply_policy(host);
     }
 
-    /// 切换器事件交给控制器；不是切换器事件时原样返回。
+    /// 切换器事件交给控制器；不是切换器事件时原样返回。`now_ms` 为处理时刻（`now_ms` 时钟），定时器与标签结果按它判定截止。
     fn switcher_event(
         &mut self,
         event: Event,
+        now_ms: u64,
         ops: &impl SwitcherOps,
         ui: &mut impl SwitcherUi,
     ) -> Option<Event> {
@@ -328,8 +329,11 @@ impl AppHandler {
                 sw.on_input(cfg, input, ops, ui)
             }
             Event::CaptureAccess { session, granted } => sw.on_capture_access(session, granted),
-            Event::Timer(token) => sw.on_timer(cfg, token, tabtile_platform::now_ms(), ops, ui),
+            Event::Timer(token) => sw.on_timer(cfg, token, now_ms, ops, ui),
             Event::IconsReady(batch) => sw.on_icons(batch, ops, ui),
+            Event::TabsRead(data) => sw.on_tabs_read(cfg, data, now_ms, ops, ui),
+            Event::TabClosed(data) => sw.on_tab_closed(cfg, data, now_ms, ops, ui),
+            Event::TabSwitched(key) => sw.on_tab_switched(key, ops),
             Event::WindowsChanged => sw.on_windows_changed(cfg, ops, ui),
             Event::WindowGone(key) => sw.on_window_gone(key, cfg, ops, ui),
             Event::AppExited(pid) => sw.on_app_exited(pid, cfg, ops, ui),
@@ -429,7 +433,9 @@ impl Handler for AppHandler {
         // 检查新版本与切换器消费了的事件（返回 None）同样经过下面的菜单统一出口。
         let event = self
             .update_event(event, unix_now(), ctl, &mut refresh_menu)
-            .and_then(|e| self.switcher_event(e, &RealSwitcherOps, ctl));
+            .and_then(|e| {
+                self.switcher_event(e, tabtile_platform::now_ms(), &RealSwitcherOps, ctl)
+            });
         if let Some(event) = event {
             match event {
                 Event::Started => {
@@ -512,7 +518,10 @@ impl Handler for AppHandler {
                 | Event::WindowGone(_)
                 | Event::AppExited(_)
                 | Event::ScreenLocked(_)
-                | Event::CaptureAccess { .. } => {}
+                | Event::CaptureAccess { .. }
+                | Event::TabsRead(_)
+                | Event::TabClosed(_)
+                | Event::TabSwitched(_) => {}
             }
         }
         self.finish_event(refresh_menu, &RealSwitcherOps, &RealSettingsOps, ctl);
@@ -1921,6 +1930,7 @@ mod tests {
                 reverse: false,
                 at_ms: 0,
             },
+            0,
             &sw,
             &mut ui,
         );
@@ -1965,13 +1975,14 @@ mod tests {
                 reverse: false,
                 at_ms: 0,
             },
+            0,
             &ops,
             &mut ui,
         );
-        h.switcher_event(q(10), &ops, &mut ui);
-        h.switcher_event(q(1611), &ops, &mut ui);
+        h.switcher_event(q(10), 10, &ops, &mut ui);
+        h.switcher_event(q(1611), 1611, &ops, &mut ui);
         assert!(ops.calls().is_empty(), "{:?}", ops.calls());
-        h.switcher_event(q(1700), &ops, &mut ui);
+        h.switcher_event(q(1700), 1700, &ops, &mut ui);
         assert_eq!(ops.calls(), vec!["perform(Quit,Window(2))"]);
     }
 
@@ -2065,7 +2076,7 @@ mod tests {
 
     /// 与 `handle` 对切换器事件的处理相同：交给控制器，再走统一出口。
     fn send(h: &mut AppHandler, e: Event, ops: &FakeSwitcherOps, host: &mut FakeHost) {
-        if let Some(e) = h.switcher_event(e, ops, host) {
+        if let Some(e) = h.switcher_event(e, 0, ops, host) {
             panic!("不是切换器事件：{e:?}");
         }
         h.sync_menu(false, ops, host);
@@ -2212,14 +2223,21 @@ mod ipc_tests {
             self.dir.join("config.json")
         }
 
-        /// 与 `handle` 对检查新版本事件的处理相同（时间固定为 `UPDATE_NOW`），再走统一出口。
+        /// 与 `handle` 相同的两级分派：先交检查新版本（时间固定为 `UPDATE_NOW`），未消费的再交切换器
+        /// （处理时刻为 0），再走统一出口。
         fn event(&mut self, e: Event) {
+            self.event_at(e, 0);
+        }
+
+        /// 同 `event`，切换器的处理时刻为 `now_ms`。两级都不消费的事件视为用错了测试入口。
+        fn event_at(&mut self, e: Event, now_ms: u64) {
             let mut refresh = false;
-            if let Some(e) = self
+            let rest = self
                 .h
                 .update_event(e, UPDATE_NOW, &mut self.host, &mut refresh)
-            {
-                panic!("不是检查新版本的事件：{e:?}");
+                .and_then(|e| self.h.switcher_event(e, now_ms, &self.ops, &mut self.host));
+            if let Some(e) = rest {
+                panic!("不是检查新版本或切换器的事件：{e:?}");
             }
             self.h
                 .finish_event(refresh, &self.ops, &self.sops, &mut self.host);
@@ -2244,6 +2262,51 @@ mod ipc_tests {
                 .ui_calls
                 .contains(&format!("after({FIRST_CHECK_MS},{TIMER_UPDATE})"))
         );
+    }
+
+    #[test]
+    fn tabs_timeout_reaches_switcher_and_update_timer_survives() {
+        use crate::switcher::TIMER_TABS;
+        use crate::update::TIMER_UPDATE;
+        let mut r = Rig::new("tabs-timeout", Config::default());
+        let chrome = if cfg!(windows) {
+            "chrome.exe"
+        } else {
+            "com.google.Chrome"
+        };
+        let mut snap = crate::fakes::three_windows();
+        for w in &mut snap.windows {
+            w.app = chrome.into();
+        }
+        snap.frontmost_app = Some(chrome.into());
+        snap.focused_window = snap.windows.first().map(|w| w.key);
+        *r.ops.snaps.borrow_mut() = vec![snap].into();
+        let t0 = 5_000;
+        r.event_at(
+            Event::SwitcherOpen {
+                set: 2,
+                reverse: false,
+                at_ms: t0,
+            },
+            t0,
+        );
+        assert_eq!(r.ops.tab_requests().len(), 1);
+        r.event_at(Event::Timer(TIMER_TABS), t0 + 100);
+        let calls = &r.host.ui_calls;
+        assert!(
+            calls.contains(&format!("after(300,{TIMER_TABS})")),
+            "{calls:?}"
+        );
+        assert!(!calls.contains(&"show".to_owned()), "{calls:?}");
+        r.event_at(Event::Timer(TIMER_TABS), t0 + 400);
+        assert!(
+            r.host.ui_calls.contains(&"show".to_owned()),
+            "{:?}",
+            r.host.ui_calls
+        );
+        r.event(Event::Timer(TIMER_UPDATE));
+        assert_eq!(r.host.fetches.len(), 1);
+        assert!(!r.host.ui_calls.contains(&format!("cancel({TIMER_UPDATE})")));
     }
 
     #[test]
@@ -2563,7 +2626,7 @@ mod ipc_tests {
             reverse: false,
             at_ms: 0,
         };
-        assert!(r.h.switcher_event(open, &r.ops, &mut r.host).is_none());
+        assert!(r.h.switcher_event(open, 0, &r.ops, &mut r.host).is_none());
         assert!(r.h.switcher.is_active());
         r.send(
             1,

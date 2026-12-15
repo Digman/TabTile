@@ -6,13 +6,15 @@ use std::sync::Arc;
 
 use tabtile_core::config::Config;
 use tabtile_core::geometry::Display;
-use tabtile_core::i18n::Lang;
+use tabtile_core::i18n::{self, Label, Lang};
 use tabtile_core::switcher::{
-    ActionKey, AppId, Input, Item, ItemId, ListContext, NavKey, OnRelease, Output, OverlayModel,
-    OverlayPosition, QUIT_CONFIRM_MS, Recency, Session, Snapshot, Style, build_list, columns,
-    icons_view, overlay_display, overlay_model, style_layout,
+    ActionKey, AppId, Browser, Input, Item, ItemId, ListContext, NavKey, OnRelease, Output,
+    OverlayModel, OverlayPosition, QUIT_CONFIRM_MS, Recency, Session, Snapshot, Style, TabRef,
+    TabTarget, build_list, columns, icons_view, overlay_display, overlay_model, style_layout,
 };
 use tabtile_platform::{Bitmap, IconBatch, PlatformError, WindowKey};
+
+mod tabs_mode;
 
 /// 切换器需要的平台读取与写操作；平台实现为 `RealSwitcherOps`。
 pub trait SwitcherOps {
@@ -32,6 +34,12 @@ pub trait SwitcherOps {
     fn request_icons(&self, apps: Vec<(AppId, String)>);
     /// 是否已授予屏幕录制权限（缩略图样式截图需要；Windows 恒为 true）。
     fn screen_capture_allowed(&self) -> bool;
+    /// 请求读取浏览器 `browser` 各窗口 `windows` 的标签页（`token` 为会话号），结果经 `Event::TabsRead` 投递。
+    fn request_tabs(&self, token: u64, browser: Browser, windows: Vec<WindowKey>);
+    /// 请求关闭标签页 `target`，结果经 `Event::TabClosed` 投递。
+    fn close_tab(&self, token: u64, browser: Browser, target: TabTarget);
+    /// 请求切换到标签页 `tab`（`select` 为真时先选中它）；核实成功后平台投递 `Event::TabSwitched`。
+    fn switch_tab(&self, token: u64, browser: Browser, tab: TabRef, select: bool);
 }
 
 /// 切换器的浮层与会话控制；平台实现为 `tabtile_platform::Control`。
@@ -123,12 +131,32 @@ impl SwitcherOps for RealSwitcherOps {
     fn screen_capture_allowed(&self) -> bool {
         tabtile_platform::screen_capture_allowed()
     }
+
+    fn request_tabs(&self, token: u64, browser: Browser, windows: Vec<WindowKey>) {
+        tabtile_platform::request_tabs(token, browser, windows);
+    }
+
+    fn close_tab(&self, token: u64, browser: Browser, target: TabTarget) {
+        tabtile_platform::close_tab(token, browser, target);
+    }
+
+    fn switch_tab(&self, token: u64, browser: Browser, tab: TabRef, select: bool) {
+        tabtile_platform::switch_tab(token, browser, tab, select);
+    }
 }
 
 /// 浮层显示定时器。
 pub const TIMER_SHOW: u32 = 1;
 /// Q 提示到期定时器。
 pub const TIMER_QUIT_PROMPT: u32 = 2;
+/// 标签读取截止定时器（3 属于检查新版本，切换器不登记、不取消）。
+pub const TIMER_TABS: u32 = 4;
+/// “正在关闭标签页”出现的定时器。
+pub const TIMER_TAB_BUSY: u32 = 5;
+/// 底部临时提示（部分标签页不可用、回退为窗口列表）到期的定时器。
+pub const TIMER_NOTICE: u32 = 6;
+/// 标签读取的上限（毫秒）：触发后这么久还没有结果就回退为窗口列表。
+pub const TAB_READ_MS: u32 = 400;
 
 /// 进行中的会话与打开时冻结的上下文。
 struct Active {
@@ -151,6 +179,10 @@ struct Active {
     first_row: usize,
     /// 本次会话允许截取（缩略图样式且打开时已授权）。
     capture: bool,
+    /// 读不到标签时回退的窗口列表：底部换回退提示与上下箭头，操作键已停用。
+    fallback: bool,
+    /// 底部临时提示与截止时刻（首次真正显示时填）。
+    notice: Option<(Label, Option<u64>)>,
 }
 
 /// 切换器控制器：会话、最近使用记录、图标缓存与快照里的 pid、窗口、应用对应关系。
@@ -169,6 +201,8 @@ pub struct SwitcherController {
     enabled: bool,
     locked: bool,
     active: Option<Active>,
+    /// 进行中的浏览器标签模式（读取中或标签列表）；与 `active` 至多一个为 Some。
+    tabs: Option<tabs_mode::TabsActive>,
     /// 上一个会话号。
     last_session: u64,
     /// 已开始、尚未结束预览的缩略图会话号。
@@ -221,6 +255,7 @@ impl SwitcherController {
             enabled: true,
             locked: false,
             active: None,
+            tabs: None,
             last_session: 0,
             previews: None,
             access: None,
@@ -238,6 +273,9 @@ impl SwitcherController {
         ops: &impl SwitcherOps,
         ui: &mut impl SwitcherUi,
     ) {
+        if self.tabs.is_some() && !self.reopen_tabs(set, ops, ui) {
+            return;
+        }
         if let Some(a) = &self.active {
             if a.set == set {
                 self.on_input(cfg, Input::Reopen, ops, ui);
@@ -299,6 +337,22 @@ impl SwitcherController {
         };
         let display_index = overlay_display(pos, ops.cursor_display(), focused, &displays);
         let display = displays[display_index].clone();
+        if let Some(target) = tabs_mode::tabs_target(cfg, set, &snap) {
+            let opened = tabs_mode::Opened {
+                lang,
+                set,
+                reverse,
+                keep_open: set_cfg.on_release == OnRelease::KeepOpen,
+                show_hints: set_cfg.show_hints,
+                at_ms,
+                delay: cfg.switcher.show_delay_ms,
+                id,
+                display,
+                display_index,
+            };
+            self.open_tabs(cfg, opened, target, &snap, ops, ui);
+            return;
+        }
         let frontmost = snap.frontmost_app.clone();
         let items = self.build(cfg, set, &snap, frontmost.as_deref(), display_index);
         let cols = columns(&display, items.len());
@@ -331,6 +385,8 @@ impl SwitcherController {
             id,
             first_row: 0,
             capture,
+            fallback: false,
+            notice: None,
         };
         Self::arrange(&mut a, 0, true);
         self.active = Some(a);
@@ -350,6 +406,10 @@ impl SwitcherController {
         ops: &impl SwitcherOps,
         ui: &mut impl SwitcherUi,
     ) {
+        if self.tabs.is_some() {
+            self.tabs_input(input, ops, ui);
+            return;
+        }
         let Some(a) = self.active.as_mut() else {
             return;
         };
@@ -378,7 +438,7 @@ impl SwitcherController {
         }
     }
 
-    /// 定时器到点：显示浮层，或 Q 提示到期。
+    /// 定时器到点：显示浮层、Q 提示到期、标签读取截止或底部临时提示到期。
     pub fn on_timer(
         &mut self,
         cfg: &Config,
@@ -387,6 +447,10 @@ impl SwitcherController {
         ops: &impl SwitcherOps,
         ui: &mut impl SwitcherUi,
     ) {
+        if self.tabs.is_some() {
+            self.tabs_timer(token, now_ms, ops, ui);
+            return;
+        }
         match token {
             // 只认本会话到期的显示：上一会话排队未处理的同一 token 不能让浮层提前出现；早到时按剩余时间重新登记。
             TIMER_SHOW => {
@@ -407,6 +471,24 @@ impl SwitcherController {
                     ui.after((d.saturating_sub(now_ms) + 10) as u32, TIMER_QUIT_PROMPT);
                 }
             }
+            TIMER_NOTICE => {
+                let Some(a) = self.active.as_mut() else {
+                    return;
+                };
+                let Some((_, Some(due))) = a.notice else {
+                    return;
+                };
+                if now_ms < due {
+                    ui.after((due - now_ms) as u32, TIMER_NOTICE);
+                    return;
+                }
+                a.notice = None;
+                // 底部一行让出来：按新排布重算导航行，视口保持。
+                Self::arrange(a, 0, false);
+                if a.shown {
+                    self.show(ui);
+                }
+            }
             _ => {}
         }
     }
@@ -418,6 +500,10 @@ impl SwitcherController {
         ops: &impl SwitcherOps,
         ui: &mut impl SwitcherUi,
     ) {
+        if self.tabs.is_some() {
+            self.tabs_windows_changed(cfg, ops, ui);
+            return;
+        }
         let Some((set, frontmost, display_id)) = self
             .active
             .as_ref()
@@ -486,16 +572,26 @@ impl SwitcherController {
             relevant |= self
                 .active
                 .as_ref()
-                .is_some_and(|a| a.session.items().iter().any(|i| i.app == app));
+                .is_some_and(|a| a.session.items().iter().any(|i| i.app == app))
+                || self.tabs_use_icon(&app);
             self.icons.insert(app, bm);
         }
-        if relevant && self.active.as_ref().is_some_and(|a| a.shown) {
+        if !relevant {
+            return;
+        }
+        if self.active.as_ref().is_some_and(|a| a.shown) {
             self.show(ui);
+        } else if self.tabs_shown() {
+            self.show_tabs(ui);
         }
     }
 
     /// 浮层滚轮 `rows` 行（正数显示更靠后的行）：只在两种新样式下滚动视口并重画，选中项不变；应用图标样式忽略。
     pub fn on_scroll(&mut self, rows: i32, ui: &mut impl SwitcherUi) {
+        if self.tabs.is_some() {
+            self.tabs_scroll(rows, ui);
+            return;
+        }
         let Some(a) = self.active.as_mut().filter(|a| a.style != Style::Icons) else {
             return;
         };
@@ -534,10 +630,9 @@ impl SwitcherController {
         }
     }
 
-    /// 按当前这一帧的排布写入导航行与视口。两种新样式取排布的行：首个可见行先加 `scroll` 行（负数到 0 为止），
-    /// 再截到有效范围，`follow` 时做最小滚动让选中项可见；应用图标样式按列数。视口变化时写日志。
-    fn arrange(a: &mut Active, scroll: i32, follow: bool) {
-        let m = overlay_model(
+    /// 本帧的浮层内容（排布前；排布与绘制共用）：回退的窗口列表换上回退提示、上下箭头与底部临时提示。
+    fn model(a: &Active) -> OverlayModel {
+        let mut m = overlay_model(
             &a.session,
             a.show_hints,
             cfg!(windows),
@@ -545,6 +640,18 @@ impl SwitcherController {
             a.style,
             a.lang,
         );
+        if a.fallback {
+            m.hint = a.show_hints.then(|| i18n::FALLBACK_HINT.text(a.lang));
+            m.arrows = true;
+            m.prompt = a.notice.map(|(l, _)| l.text(a.lang).to_owned());
+        }
+        m
+    }
+
+    /// 按当前这一帧的排布写入导航行与视口。两种新样式取排布的行：首个可见行先加 `scroll` 行（负数到 0 为止），
+    /// 再截到有效范围，`follow` 时做最小滚动让选中项可见；应用图标样式按列数。视口变化时写日志。
+    fn arrange(a: &mut Active, scroll: i32, follow: bool) {
+        let m = Self::model(a);
         let want = a.first_row.saturating_add_signed(scroll as isize);
         match style_layout(&m, want, follow.then(|| a.session.selected())) {
             Some(l) => {
@@ -565,7 +672,7 @@ impl SwitcherController {
     /// 是否启用（已授权且未暂停）；变为 false 时如有会话则走结束流程。
     pub fn set_enabled(&mut self, enabled: bool, ui: &mut impl SwitcherUi) {
         self.enabled = enabled;
-        if !enabled && self.active.is_some() {
+        if !enabled && self.is_active() {
             log::info!("switcher: 已停用，结束会话");
             self.end(ui);
         }
@@ -573,12 +680,12 @@ impl SwitcherController {
 
     /// 是否有进行中的会话。
     pub fn is_active(&self) -> bool {
-        self.active.is_some()
+        self.active.is_some() || self.tabs.is_some()
     }
 
     /// 设置已更改：按取消结束进行中的会话，不切换。
     pub fn cancel(&mut self, ui: &mut impl SwitcherUi) {
-        if self.active.is_some() {
+        if self.is_active() {
             log::info!("switcher: 设置已更改，结束会话");
             self.end(ui);
         }
@@ -586,7 +693,7 @@ impl SwitcherController {
 
     /// 平台中断了会话（键盘钩子失效后重装）：结束，不切换。
     pub fn on_aborted(&mut self, ui: &mut impl SwitcherUi) {
-        if self.active.is_some() {
+        if self.is_active() {
             log::info!("switcher: 会话被平台中断");
             self.end(ui);
         }
@@ -623,7 +730,7 @@ impl SwitcherController {
     /// 在没有会话时按当前快照为缺图标的应用在后台取图标（常驻程序启动时、前台换到还没有图标的应用时）：
     /// 打开切换器时图标多半已在缓存里，不必先画占位文字。停用或会话进行中不做，会话自己会补取。
     pub fn prefetch_icons(&mut self, ops: &impl SwitcherOps) {
-        if !self.enabled || self.active.is_some() {
+        if !self.enabled || self.is_active() {
             return;
         }
         let snap = ops.snapshot();
@@ -716,7 +823,7 @@ impl SwitcherController {
     /// 锁屏或解锁；锁屏时结束进行中的会话，不切换。
     pub fn on_screen_locked(&mut self, locked: bool, ui: &mut impl SwitcherUi) {
         self.locked = locked;
-        if locked && self.active.is_some() {
+        if locked && self.is_active() {
             log::info!("switcher: 锁屏，结束会话");
             self.end(ui);
         }
@@ -844,14 +951,7 @@ impl SwitcherController {
     fn show(&mut self, ui: &mut impl SwitcherUi) {
         let SwitcherController { active, icons, .. } = self;
         let Some(a) = active.as_mut() else { return };
-        let mut model = overlay_model(
-            &a.session,
-            a.show_hints,
-            cfg!(windows),
-            &a.display,
-            a.style,
-            a.lang,
-        );
+        let mut model = Self::model(a);
         model.layout = style_layout(&model, a.first_row, None);
         model.capture = a.capture;
         let tile_icons: Vec<Option<Arc<Bitmap>>> = model
@@ -866,6 +966,7 @@ impl SwitcherController {
             self.end(ui);
             return;
         };
+        tabs_mode::start_notice(&mut a.notice, visible, ui);
         if !a.shown {
             a.shown = true;
             let base = a.at_ms + u64::from(a.delay);
@@ -921,22 +1022,33 @@ impl SwitcherController {
         ops.request_icons(want);
     }
 
-    /// 结束流程：取消定时器，已显示时隐藏浮层，结束平台侧会话。没有会话时（例如拒绝打开）同样通知平台结束。
+    /// 结束流程（窗口列表与标签模式共用）：取消切换器的定时器（不碰检查新版本的 3），已显示时隐藏浮层，
+    /// 结束平台侧会话。没有会话时（例如拒绝打开）同样通知平台结束；标签模式封存时已结束过捕获，不再通知。
     fn end(&mut self, ui: &mut impl SwitcherUi) {
         let a = self.active.take();
-        if a.is_some() {
+        let t = self.tabs.take();
+        if a.is_some() || t.is_some() {
             log::info!("switcher: end session");
         }
-        let shown = a.is_some_and(|a| a.shown);
-        ui.cancel(TIMER_SHOW);
-        ui.cancel(TIMER_QUIT_PROMPT);
+        let shown = a.is_some_and(|a| a.shown) || t.as_ref().is_some_and(|t| t.shown());
+        for token in [
+            TIMER_SHOW,
+            TIMER_QUIT_PROMPT,
+            TIMER_TABS,
+            TIMER_TAB_BUSY,
+            TIMER_NOTICE,
+        ] {
+            ui.cancel(token);
+        }
         if shown {
             ui.hide_overlay();
         }
         if let Some(s) = self.previews.take() {
             ui.end_previews(s);
         }
-        ui.end_session();
+        if !t.is_some_and(|t| t.capture_ended()) {
+            ui.end_session();
+        }
     }
 
     /// 诊断与测试：缓存的图标数。
