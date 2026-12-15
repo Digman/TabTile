@@ -384,9 +384,8 @@ fn badge_width(text: &str) -> f64 {
     text.chars().count() as f64 * 12.0 + 12.0
 }
 
-/// 状态角标：深色圆角底上的 11 号白字；`right`、`top` 为角标右上角在父图层里的位置。
-fn badge_layer(text: &str, right: f64, top: f64, scale: CGFloat) -> Retained<CATextLayer> {
-    let w = badge_width(text);
+/// 状态角标（也用于窗口数）：深色圆角底上的 11 号白字，宽 `w`（放不下时文字末尾省略）；`right`、`top` 为角标右上角在父图层里的位置。
+fn badge_layer(text: &str, w: f64, right: f64, top: f64, scale: CGFloat) -> Retained<CATextLayer> {
     let label = text_layer(
         text,
         11.0,
@@ -724,9 +723,13 @@ fn layout_list(
         // 淡显只作用于图标与角标，文字与选中描边保持正常。
         dim(&icon, tile.dimmed);
         row.addSublayer(&icon);
+        // 状态角标在最右，窗口数在它左边、间隔 6（没有角标时占角标的位置）；标题宽度扣到最左一个之前 8。
+        let mut right = w - pad;
         let mut text_right = w - pad;
-        if let Some(badge) = tile.badge {
-            let label = badge_layer(badge, w - pad, (h - 18.0) / 2.0, scale);
+        let count = (tile.windows >= 2).then(|| tile.windows.to_string());
+        for text in tile.badge.into_iter().chain(count.as_deref()) {
+            let label = badge_layer(text, badge_width(text), right, (h - 18.0) / 2.0, scale);
+            right = label.frame().origin.x - 6.0;
             text_right = label.frame().origin.x - 8.0;
             dim(&label, tile.dimmed);
             row.addSublayer(&label);
@@ -810,12 +813,36 @@ fn layout_thumbs(
         let bm = icons.get(i).and_then(|b| b.as_deref());
         // 预览下方一行（卡片内坐标）：整组按自身宽度在卡片内居中；应用名放不下时末尾省略，图标与角标留在行内。
         let line_y = pv.y - b.frame.y + pv.h + CARD_HEAD_GAP;
+        // 窗口数排在应用名之后、状态角标之前（间隔 6）。带窗口数的卡片按实际字宽排两个底板（左右各留 6），
+        // 一行放不下时先省略应用名，再把状态文字截断到剩余宽度；窗口数始终完整。
+        let count = (tile.windows >= 2).then(|| tile.windows.to_string());
+        let pill_w = |t: &str| {
+            if count.is_some() {
+                text_layer(t, 11.0, &fg, CGRect::ZERO, scale)
+                    .preferredFrameSize()
+                    .width
+                    .ceil()
+                    + 12.0
+            } else {
+                badge_width(t)
+            }
+        };
+        let avail = b.frame.w - 2.0 * CARD_PAD;
         if i == model.selected {
             let name = text_layer(&tile.app_name, 13.0, &fg, CGRect::ZERO, scale);
-            let badge_w = tile.badge.map_or(0.0, |t| 6.0 + badge_width(t));
-            let room = b.frame.w - 2.0 * CARD_PAD - CARD_HEAD - 8.0 - badge_w;
+            let count_w = count.as_deref().map_or(0.0, |c| 6.0 + pill_w(c));
+            let lead = CARD_HEAD + count_w;
+            let badge_w = tile
+                .badge
+                .map_or(0.0, |t| (6.0 + pill_w(t)).min((avail - lead).max(0.0)));
+            let room = avail - lead - badge_w - 8.0;
             let nw = name.preferredFrameSize().width.ceil().min(room.max(0.0));
-            let group = CARD_HEAD + 8.0 + nw + badge_w;
+            let name_gap = if nw > 0.0 || count.is_none() {
+                8.0
+            } else {
+                0.0
+            };
+            let group = CARD_HEAD + name_gap + nw + count_w + badge_w;
             let x = (b.frame.w - group) / 2.0;
             let head_icon = icon_layer(
                 bm,
@@ -828,20 +855,44 @@ fn layout_thumbs(
             dim(&head_icon, tile.dimmed);
             card.addSublayer(&head_icon);
             name.setFrame(CGRect::new(
-                CGPoint::new(x + CARD_HEAD + 8.0, line_y + 6.0),
+                CGPoint::new(x + CARD_HEAD + name_gap, line_y + 6.0),
                 CGSize::new(nw, LINE_H),
             ));
             card.addSublayer(&name);
-            if let Some(badge) = tile.badge {
-                let label = badge_layer(badge, x + group, line_y + 5.0, scale);
+            if let Some(c) = &count {
+                let right = x + CARD_HEAD + name_gap + nw + count_w;
+                let label = badge_layer(c, count_w - 6.0, right, line_y + 5.0, scale);
                 dim(&label, tile.dimmed);
                 card.addSublayer(&label);
             }
-        } else if let Some(badge) = tile.badge {
-            let right = (b.frame.w + badge_width(badge)) / 2.0;
-            let label = badge_layer(badge, right, line_y + 5.0, scale);
-            dim(&label, tile.dimmed);
-            card.addSublayer(&label);
+            if let Some(badge) = tile.badge {
+                let w = (badge_w - 6.0).max(0.0);
+                let label = badge_layer(badge, w, x + group, line_y + 5.0, scale);
+                dim(&label, tile.dimmed);
+                card.addSublayer(&label);
+            }
+        } else {
+            // 未选中卡：窗口数与状态角标并排居中。
+            let cw = count.as_deref().map_or(0.0, pill_w);
+            let gap = if count.is_some() && tile.badge.is_some() {
+                6.0
+            } else {
+                0.0
+            };
+            let bw = tile
+                .badge
+                .map_or(0.0, |t| pill_w(t).min((avail - cw - gap).max(0.0)));
+            let x0 = (b.frame.w - (cw + gap + bw)) / 2.0;
+            if let Some(c) = &count {
+                let label = badge_layer(c, cw, x0 + cw, line_y + 5.0, scale);
+                dim(&label, tile.dimmed);
+                card.addSublayer(&label);
+            }
+            if let Some(badge) = tile.badge {
+                let label = badge_layer(badge, bw, x0 + cw + gap + bw, line_y + 5.0, scale);
+                dim(&label, tile.dimmed);
+                card.addSublayer(&label);
+            }
         }
         let frame = CGRect::new(
             CGPoint::new(pv.x - b.frame.x, pv.y - b.frame.y),
@@ -1027,7 +1078,18 @@ fn layout_icons(
             scale,
         ));
         if let Some(badge) = tile.badge {
-            cell.addSublayer(&badge_layer(badge, TILE - 4.0, TILE - 22.0, scale));
+            cell.addSublayer(&badge_layer(
+                badge,
+                badge_width(badge),
+                TILE - 4.0,
+                TILE - 22.0,
+                scale,
+            ));
+        }
+        if tile.windows >= 2 {
+            // 窗口数在格内右上角，右、上各留 18，落在选中描边的圆角以内。
+            let n = tile.windows.to_string();
+            cell.addSublayer(&badge_layer(&n, badge_width(&n), TILE - 18.0, 18.0, scale));
         }
         root.addSublayer(&cell);
     }
@@ -1060,6 +1122,7 @@ pub(crate) fn prewarm() {
             window: None,
             aspect: tabtile_core::switcher::DEFAULT_ASPECT,
             other_desktop: false,
+            windows: 1,
         }],
         selected: 0,
         columns: 1,

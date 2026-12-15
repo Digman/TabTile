@@ -250,32 +250,40 @@ impl Session {
 
     /// 合并刷新后的列表：已有项保持顺序并原位更新，消失的移除，新项追加到末尾；
     /// 选中项仍在时保持，被移除时选原顺序里下一个仍存在的项，没有则选最后一项；变空时关闭。
+    /// 新旧两项都代表整个应用（`by_app`）时按应用认同一项（代表窗口换了也原位更新），都不是时按 `id`，一项是一项不是时不认作同一项；
+    /// Q 提示只在仍对应选中项时保留。
     fn merge(&mut self, fresh: Vec<Item>) -> Vec<Output> {
         if fresh.is_empty() {
             self.items.clear();
             return vec![Output::Close];
         }
+        let same = |a: &Item, b: &Item| match (a.by_app, b.by_app) {
+            (true, true) => a.app == b.app,
+            (false, false) => a.id == b.id,
+            _ => false,
+        };
         let old_selected = self.selected;
         let mut merged: Vec<Item> = self
             .items
             .iter()
-            .filter_map(|old| fresh.iter().find(|n| n.id == old.id).cloned())
+            .filter_map(|old| fresh.iter().find(|n| same(n, old)).cloned())
             .collect();
         merged.extend(
             fresh
                 .iter()
-                .filter(|n| !self.items.iter().any(|o| o.id == n.id))
+                .filter(|n| !self.items.iter().any(|o| same(o, n)))
                 .cloned(),
         );
         let survivor = self.items[old_selected..]
             .iter()
-            .find_map(|o| merged.iter().position(|m| m.id == o.id));
+            .find_map(|o| merged.iter().position(|m| same(m, o)));
         let selected = survivor.unwrap_or(merged.len() - 1);
         if merged == self.items && selected == old_selected {
             return Vec::new();
         }
+        // 选中项一变提示就清掉（见 `select`），合并前提示项必是选中项；窗口离开合并项后仍在列表里时不能把提示留在别的项上。
         if let Some((id, _)) = &self.quit_prompt
-            && !merged.iter().any(|m| m.id == *id)
+            && merged[selected].id != *id
         {
             self.quit_prompt = None;
         }
@@ -349,6 +357,9 @@ mod tests {
             size: Some((1600, 1000)),
             capturable: true,
             other_desktop: false,
+            windows: 1,
+            by_app: false,
+            raise_also: Vec::new(),
         }
     }
 
@@ -635,6 +646,98 @@ mod tests {
         // 没有变化时不重画。
         let same = s.items().to_vec();
         assert!(s.input(Input::Refresh { items: same }).is_empty());
+    }
+
+    /// 应用 `app` 的合并项，由窗口 `id` 代表，共 `windows` 个窗口。
+    fn grouped(id: u64, app: &str, windows: usize) -> Item {
+        let mut i = item(id);
+        i.app = app.into();
+        i.windows = windows;
+        i.by_app = true;
+        i
+    }
+
+    /// 取不到应用标识的普通窗口项。
+    fn no_app(id: u64) -> Item {
+        let mut i = item(id);
+        i.app = String::new();
+        i
+    }
+
+    fn quit(s: &mut Session) {
+        s.input(key(NavKey::Action(ActionKey::Quit), 0));
+        assert!(s.quit_prompt().is_some());
+    }
+
+    #[test]
+    fn refresh_keeps_merged_item_in_place_when_representative_changes() {
+        let mut s =
+            Session::open(vec![item(9), grouped(1, "a", 2), item(3)], false, false, 9).unwrap();
+        assert_eq!(sel(&s), ItemId::Window(1));
+        s.input(Input::Refresh {
+            items: vec![item(9), grouped(2, "a", 1), item(3)],
+        });
+        let ids: Vec<ItemId> = s.items().iter().map(|i| i.id.clone()).collect();
+        assert_eq!(
+            ids,
+            vec![ItemId::Window(9), ItemId::Window(2), ItemId::Window(3)]
+        );
+        assert_eq!(s.selected(), 1);
+        assert_eq!(s.items()[1].windows, 1);
+    }
+
+    #[test]
+    fn refresh_matches_by_id_when_not_by_app() {
+        let mut a = items(&[1, 2, 3]);
+        a[0].app = "a".into();
+        a[1].app = "a".into();
+        let mut s = Session::open(a.clone(), false, false, 9).unwrap();
+        s.input(key(NavKey::Prev, 0));
+        assert_eq!(sel(&s), ItemId::Window(1));
+        s.input(Input::Refresh {
+            items: a[1..].to_vec(),
+        });
+        assert_eq!((s.selected(), sel(&s)), (0, ItemId::Window(2)));
+    }
+
+    #[test]
+    fn refresh_drops_quit_prompt_when_representative_changes() {
+        let mut s =
+            Session::open(vec![item(9), grouped(1, "a", 2), item(3)], false, false, 9).unwrap();
+        quit(&mut s);
+        s.input(Input::Refresh {
+            items: vec![item(9), grouped(2, "a", 1), item(3)],
+        });
+        assert_eq!(s.quit_prompt(), None);
+    }
+
+    #[test]
+    fn refresh_never_duplicates_when_identity_kind_changes() {
+        let mut s = Session::open(
+            vec![no_app(1), grouped(2, "a", 2), item(3)],
+            false,
+            false,
+            9,
+        )
+        .unwrap();
+        s.input(Input::Refresh {
+            items: vec![grouped(1, "a", 2), item(3)],
+        });
+        let ids: Vec<ItemId> = s.items().iter().map(|i| i.id.clone()).collect();
+        assert_eq!(ids, vec![ItemId::Window(1), ItemId::Window(3)]);
+    }
+
+    #[test]
+    fn refresh_drops_quit_prompt_when_window_leaves_group() {
+        let mut s = Session::open(vec![grouped(1, "a", 2), item(3)], false, false, 9).unwrap();
+        s.input(key(NavKey::Prev, 0));
+        assert_eq!(sel(&s), ItemId::Window(1));
+        quit(&mut s);
+        s.input(Input::Refresh {
+            items: vec![grouped(2, "a", 1), item(3), no_app(1)],
+        });
+        assert_eq!(sel(&s), ItemId::Window(2));
+        assert_eq!(s.quit_prompt(), None);
     }
 
     #[test]

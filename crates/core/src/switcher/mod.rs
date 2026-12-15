@@ -112,6 +112,8 @@ pub struct SwitcherSet {
     pub style: Style,
     pub on_release: OnRelease,
     pub show_hints: bool,
+    /// 同一应用的窗口合并为一项（`apps` 为 `Current` 时不生效）。
+    pub group_by_app: bool,
 }
 
 /// 切换器的全局设置与各套快捷键。
@@ -224,6 +226,7 @@ pub(crate) mod tests {
             style: Style::Icons,
             on_release: OnRelease::Switch,
             show_hints: true,
+            group_by_app: false,
         }
     }
 

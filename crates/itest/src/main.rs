@@ -162,6 +162,7 @@ fn main() -> ExitCode {
         #[cfg(target_os = "macos")]
         Some("reopen-smoke") => login::reopen_smoke(),
         Some("switcher") => switcher::switcher(),
+        Some("switcher-group") => switcher::switcher_group(&args[1..]),
         Some("metrics-config") => switcher::metrics_config(&args[1..]),
         Some("metrics-drive") => switcher::metrics_drive(&args[1..]),
         Some("metrics-wiggle") => hover::metrics_wiggle(&args[1..]),

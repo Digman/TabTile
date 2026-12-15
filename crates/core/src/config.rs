@@ -106,6 +106,7 @@ pub fn default_switcher() -> SwitcherConfig {
         style: Style::Icons,
         on_release: OnRelease::Switch,
         show_hints: true,
+        group_by_app: false,
     };
     SwitcherConfig {
         position: OverlayPosition::MouseScreen,
@@ -325,6 +326,13 @@ fn parse_set(
             true
         }),
     };
+    let group_by_app = match m.get("group_by_app") {
+        None => base.group_by_app,
+        Some(b) => b.as_bool().unwrap_or_else(|| {
+            w.push(|lang| lang.invalid_default(&format!("{path}.group_by_app"), b, "false"));
+            false
+        }),
+    };
     Some(SwitcherSet {
         shortcut,
         apps: enum_field(m, "apps", APP_SCOPES, base.apps, &path, w),
@@ -338,6 +346,7 @@ fn parse_set(
         style: enum_field(m, "style", STYLES, base.style, &path, w),
         on_release: enum_field(m, "on_release", ON_RELEASE, base.on_release, &path, w),
         show_hints,
+        group_by_app,
     })
 }
 
@@ -407,6 +416,7 @@ fn switcher_json(c: &SwitcherConfig) -> Value {
                 "style": enum_name(STYLES, &s.style),
                 "on_release": enum_name(ON_RELEASE, &s.on_release),
                 "show_hints": s.show_hints,
+                "group_by_app": s.group_by_app,
             })
         })
         .collect();
@@ -1231,6 +1241,7 @@ mod tests {
         s.style = Style::Thumbnails;
         s.on_release = OnRelease::KeepOpen;
         s.show_hints = false;
+        s.group_by_app = true;
         cfg.exceptions = vec![Exception {
             app: "com.example.vm".into(),
             hide: true,
@@ -1244,6 +1255,19 @@ mod tests {
         assert_eq!(r.config, cfg);
         let text = std::fs::read_to_string(&p).unwrap();
         assert!(text.contains("\"on_release\": \"keep_open\""), "{text}");
+    }
+
+    #[test]
+    fn group_by_app_defaults_off_and_roundtrips() {
+        assert!(default_switcher().sets.iter().all(|s| !s.group_by_app));
+        let r = parse(
+            r#"{"version":1,"switcher":{"sets":[{"shortcut":"cmd+tab","group_by_app":true}]}}"#,
+        );
+        assert!(r.config.switcher.sets[0].group_by_app);
+        let r =
+            parse(r#"{"version":1,"switcher":{"sets":[{"shortcut":"cmd+tab","group_by_app":3}]}}"#);
+        assert!(!r.config.switcher.sets[0].group_by_app);
+        assert!(r.warnings.iter().any(|w| w.contains("group_by_app")));
     }
 
     #[test]

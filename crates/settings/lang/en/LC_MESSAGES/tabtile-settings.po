@@ -797,6 +797,10 @@ msgctxt "SwitcherPage"
 msgid "显示按键提示"
 msgstr "Show key hints"
 
+msgctxt "SwitcherPage"
+msgid "同一应用的窗口合并为一项"
+msgstr "Merge windows of the same app"
+
 #: ui/switcher.slint:203
 msgctxt "SwitcherPage"
 msgid "全部套共用"

@@ -496,6 +496,8 @@ pub struct FakeSwitcherOps {
     pub cursor: Option<usize>,
     /// `screen_capture_allowed()` 的返回值（可在测试中途改，模拟授权或撤权）。
     pub capture_allowed: Cell<bool>,
+    /// 为 true 时 `activate()` 记录调用后返回 `Gone`，模拟切换失败。
+    pub fail_activate: Cell<bool>,
     /// 权限查询（`allowed`）与取快照（`snapshot`）的顺序记录；可与 `FakeUi::journal` 共用。
     pub journal: Journal,
     calls: RefCell<Vec<String>>,
@@ -511,6 +513,7 @@ impl FakeSwitcherOps {
             displays: RefCell::new(vec![display(0, 1000)]),
             cursor: Some(0),
             capture_allowed: Cell::new(true),
+            fail_activate: Cell::new(false),
             journal: Journal::default(),
             calls: RefCell::new(Vec::new()),
             icon_requests: RefCell::new(Vec::new()),
@@ -560,7 +563,20 @@ impl crate::switcher::SwitcherOps for FakeSwitcherOps {
 
     fn activate(&self, item: &tabtile_core::switcher::ItemId) -> Result<(), PlatformError> {
         self.calls.borrow_mut().push(format!("activate({item:?})"));
+        if self.fail_activate.get() {
+            return Err(PlatformError::Gone);
+        }
         Ok(())
+    }
+
+    fn raise_behind(
+        &self,
+        front: tabtile_platform::WindowKey,
+        keys: &[tabtile_platform::WindowKey],
+    ) {
+        self.calls
+            .borrow_mut()
+            .push(format!("raise_behind({front},{keys:?})"));
     }
 
     fn perform(

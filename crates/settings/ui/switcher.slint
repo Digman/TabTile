@@ -173,6 +173,9 @@ export component SwitcherPage inherits VerticalLayout {
     in-out property <int> style;
     in property <[FieldRow]> fields;
     in-out property <bool> show-hints;
+    // 同一应用的窗口合并为一项；“应用”选“当前应用”时不生效，开关置灰。
+    in-out property <bool> group-by-app;
+    in property <bool> group-available;
     in-out property <int> position;
     in-out property <string> delay-text;
     // 样式卡示例里的三个系统自带应用（左、中、右）。
@@ -186,6 +189,7 @@ export component SwitcherPage inherits VerticalLayout {
     callback style-changed(int);
     callback field-changed(int, int);
     callback hints-toggled(bool);
+    callback group-toggled(bool);
     callback position-changed(int);
     callback delay-edited(string);
     callback show-permissions();
@@ -290,16 +294,27 @@ export component SwitcherPage inherits VerticalLayout {
                 height: 40px;
                 vertical-alignment: center;
             }
-            for f[i] in root.fields: SettingRow {
-                first: false;
-                label: f.label;
-                PopupButton {
-                    name: f.label;
-                    enabled: root.enabled;
-                    width: 200px;
-                    model: f.options;
-                    current-index: f.index;
-                    selected => { root.field-changed(f.field, self.current-index); }
+            for f[i] in root.fields: VerticalLayout {
+                SettingRow {
+                    first: false;
+                    label: f.label;
+                    PopupButton {
+                        name: f.label;
+                        enabled: root.enabled;
+                        width: 200px;
+                        model: f.options;
+                        current-index: f.index;
+                        selected => { root.field-changed(f.field, self.current-index); }
+                    }
+                }
+                // 第一行是“应用”，合并开关紧跟其后。
+                if i == 0: SettingRow {
+                    label: @tr("同一应用的窗口合并为一项");
+                    Switch {
+                        enabled: root.enabled && root.group-available;
+                        checked <=> root.group-by-app;
+                        toggled => { root.group-toggled(self.checked); }
+                    }
                 }
             }
             SettingRow {

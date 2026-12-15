@@ -296,6 +296,7 @@ mod tests {
                     window: None,
                     aspect: *a,
                     other_desktop: false,
+                    windows: 1,
                 })
                 .collect(),
             selected: 0,

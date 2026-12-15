@@ -32,8 +32,9 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
     DWRITE_FONT_WEIGHT, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_WEIGHT_NORMAL,
     DWRITE_MEASURING_MODE_NATURAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_CENTER,
-    DWRITE_TEXT_METRICS, DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER,
-    DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat,
+    DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_METRICS, DWRITE_TRIMMING,
+    DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory,
+    IDWriteFactory, IDWriteTextFormat,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::{
@@ -534,7 +535,7 @@ fn badge_width(text: &str, s: f32) -> f32 {
     (text.chars().count() as f32 * 12.0 + 12.0) * s
 }
 
-/// 画状态角标：深色圆角底上的白字，`r` 为角标外框。必须在 BeginDraw 与 EndDraw 之间调用。
+/// 画状态角标（也用于窗口数）：深色圆角底上的白字，`r` 为角标外框，放不下时文字末尾省略。必须在 BeginDraw 与 EndDraw 之间调用。
 fn draw_badge(
     t: &ID2D1DCRenderTarget,
     text: &str,
@@ -624,18 +625,24 @@ fn draw_list(
                 (initial_fmt.as_ref(), p.fg),
                 alpha,
             )?;
-            let mut right = x + w - pad;
-            if let (Some(badge), Some(f)) = (tile.badge, &badge_fmt) {
-                let bw = badge_width(badge, s);
-                draw_badge(
-                    t,
-                    badge,
-                    rect_f(right - bw, y + (h - 18.0 * s) / 2.0, bw, 18.0 * s),
-                    s,
-                    f,
-                    alpha,
-                )?;
-                right -= bw + 8.0 * s;
+            // 状态角标在最右，窗口数在它左边、间隔 6（没有角标时占角标的位置）；标题宽度扣到最左一个之前 8。
+            let mut edge = x + w - pad;
+            let mut right = edge;
+            let count = (tile.windows >= 2).then(|| tile.windows.to_string());
+            if let Some(f) = &badge_fmt {
+                for text in tile.badge.into_iter().chain(count.as_deref()) {
+                    let bw = badge_width(text, s);
+                    draw_badge(
+                        t,
+                        text,
+                        rect_f(edge - bw, y + (h - 18.0 * s) / 2.0, bw, 18.0 * s),
+                        s,
+                        f,
+                        alpha,
+                    )?;
+                    edge -= bw + 6.0 * s;
+                    right = edge - 2.0 * s;
+                }
             }
             let tx = x + pad + side + 12.0 * s;
             let tw = (right - tx).max(0.0);
@@ -739,6 +746,7 @@ fn draw_footer(
 }
 
 /// 一行文字按 `format` 排出的宽度（物理像素）；量不出时为 f32::MAX（调用方再截到可用宽度）。
+/// 量宽前把排版改为左对齐：居中格式在 f32::MAX 宽度下量出的宽度为 0。
 fn text_width(dwrite: &IDWriteFactory, text: &str, format: &IDWriteTextFormat) -> f32 {
     let wide: Vec<u16> = text.encode_utf16().collect();
     // SAFETY: DirectWrite 工厂方法，参数为有效的字符串与格式；输出结构体有效。
@@ -746,6 +754,7 @@ fn text_width(dwrite: &IDWriteFactory, text: &str, format: &IDWriteTextFormat) -
         dwrite
             .CreateTextLayout(&wide, format, f32::MAX, f32::MAX)
             .and_then(|layout| {
+                layout.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING)?;
                 let mut m = DWRITE_TEXT_METRICS::default();
                 layout.GetMetrics(&mut m)?;
                 Ok(m.widthIncludingTrailingWhitespace)
@@ -808,17 +817,29 @@ fn draw_thumbs(
             );
             // 预览下方一行：整组按自身宽度在卡片内居中；应用名放不下时末尾省略，图标与角标留在行内。
             let line_y = py + ph + CARD_HEAD_GAP as f32 * s;
-            let badge_w = tile.badge.map_or(0.0, |b| badge_width(b, s));
+            // 窗口数排在应用名之后、状态角标之前（间隔 6）。带窗口数的卡片按实际字宽排两个底板（左右各留 6），
+            // 一行放不下时先省略应用名，再把状态文字截断到剩余宽度；窗口数始终完整。
+            let count = (tile.windows >= 2).then(|| tile.windows.to_string());
+            let pill_w = |text: &str| match (&count, &badge_fmt) {
+                (Some(_), Some(bf)) => text_width(dwrite, text, bf) + 12.0 * s,
+                _ => badge_width(text, s),
+            };
+            let avail = w - 2.0 * pad;
             if i == model.selected {
                 if let Some(f) = &name_fmt {
-                    let reserve = if tile.badge.is_some() {
-                        badge_w + 6.0 * s
+                    let count_w = count.as_deref().map_or(0.0, |c| 6.0 * s + pill_w(c));
+                    let lead = head + count_w;
+                    let reserve = tile
+                        .badge
+                        .map_or(0.0, |b| (6.0 * s + pill_w(b)).min((avail - lead).max(0.0)));
+                    let room = (avail - lead - reserve - 8.0 * s).max(0.0);
+                    let nw = text_width(dwrite, &tile.app_name, f).min(room);
+                    let name_gap = if nw > 0.0 || count.is_none() {
+                        8.0 * s
                     } else {
                         0.0
                     };
-                    let room = (w - 2.0 * pad - head - 8.0 * s - reserve).max(0.0);
-                    let nw = text_width(dwrite, &tile.app_name, f).min(room);
-                    let group = head + 8.0 * s + nw + reserve;
+                    let group = head + name_gap + nw + count_w + reserve;
                     let gx = x + (w - group) / 2.0;
                     draw_icon(
                         t,
@@ -833,17 +854,46 @@ fn draw_thumbs(
                         t,
                         &tile.app_name,
                         f,
-                        rect_f(gx + head + 8.0 * s, line_y, nw, head),
+                        rect_f(gx + head + name_gap, line_y, nw, head),
                         &brush(p.fg)?,
                     );
+                    if let (Some(c), Some(bf)) = (&count, &badge_fmt) {
+                        let cx = gx + head + name_gap + nw + 6.0 * s;
+                        let r = rect_f(cx, line_y + 5.0 * s, count_w - 6.0 * s, 18.0 * s);
+                        draw_badge(t, c, r, s, bf, alpha)?;
+                    }
                     if let (Some(badge), Some(bf)) = (tile.badge, &badge_fmt) {
-                        let r = rect_f(gx + group - badge_w, line_y + 5.0 * s, badge_w, 18.0 * s);
+                        let bw = (reserve - 6.0 * s).max(0.0);
+                        let r = rect_f(gx + group - bw, line_y + 5.0 * s, bw, 18.0 * s);
                         draw_badge(t, badge, r, s, bf, alpha)?;
                     }
                 }
-            } else if let (Some(badge), Some(bf)) = (tile.badge, &badge_fmt) {
-                let r = rect_f(x + (w - badge_w) / 2.0, line_y + 5.0 * s, badge_w, 18.0 * s);
-                draw_badge(t, badge, r, s, bf, alpha)?;
+            } else if let Some(bf) = &badge_fmt {
+                // 未选中卡：窗口数与状态角标并排居中。
+                let cw = count.as_deref().map_or(0.0, pill_w);
+                let gap = if count.is_some() && tile.badge.is_some() {
+                    6.0 * s
+                } else {
+                    0.0
+                };
+                let bw = tile
+                    .badge
+                    .map_or(0.0, |b| pill_w(b).min((avail - cw - gap).max(0.0)));
+                let x0 = x + (w - (cw + gap + bw)) / 2.0;
+                if let Some(c) = &count {
+                    draw_badge(
+                        t,
+                        c,
+                        rect_f(x0, line_y + 5.0 * s, cw, 18.0 * s),
+                        s,
+                        bf,
+                        alpha,
+                    )?;
+                }
+                if let Some(badge) = tile.badge {
+                    let r = rect_f(x0 + cw + gap, line_y + 5.0 * s, bw, 18.0 * s);
+                    draw_badge(t, badge, r, s, bf, alpha)?;
+                }
             }
             let preview = D2D1_ROUNDED_RECT {
                 rect: rect_f(px, py, pw, ph),
@@ -1146,6 +1196,13 @@ fn render(
                     let r = rect_f(x + tile - w - 4.0 * s, y + tile - 22.0 * s, w, 18.0 * s);
                     draw_badge(t, badge, r, s, f, alpha)?;
                 }
+                // 窗口数在格内右上角，右、上各留 18，落在选中描边的圆角以内。
+                if let (true, Some(f)) = (tl.windows >= 2, &badge_fmt) {
+                    let n = tl.windows.to_string();
+                    let w = badge_width(&n, s);
+                    let r = rect_f(x + tile - w - 18.0 * s, y + 18.0 * s, w, 18.0 * s);
+                    draw_badge(t, &n, r, s, f, alpha)?;
+                }
             }
             let footer_y = icons_row_y(rows - 1) + TILE + NAME_H + FOOTER_GAP;
             draw_footer(
@@ -1385,6 +1442,22 @@ pub(crate) fn thumb_count() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_width_ignores_center_alignment() {
+        // 状态角标用居中格式：量出的宽度要与左对齐格式一致，不能因居中而变成 0。
+        // SAFETY: 创建共享的 DirectWrite 工厂，参数为有效枚举。
+        let dwrite: IDWriteFactory =
+            unsafe { DWriteCreateFactory::<IDWriteFactory>(DWRITE_FACTORY_TYPE_SHARED) }
+                .expect("DirectWrite 工厂");
+        let left = text_format(&dwrite, 11.0, false, DWRITE_FONT_WEIGHT_NORMAL).expect("格式");
+        let center = text_format(&dwrite, 11.0, true, DWRITE_FONT_WEIGHT_NORMAL).expect("格式");
+        let (l, c) = (
+            text_width(&dwrite, "Minimized", &left),
+            text_width(&dwrite, "Minimized", &center),
+        );
+        assert!(l > 30.0 && (l - c).abs() < 0.5, "left={l} center={c}");
+    }
 
     #[test]
     fn sys_colors_to_theme() {

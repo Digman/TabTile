@@ -21,7 +21,7 @@ use tabtile_core::config::{Config, Language, to_json_string};
 use tabtile_core::custom::{CustomSize, TargetDisplay};
 use tabtile_core::i18n::{self, Label, Lang};
 use tabtile_core::layout::RepeatMode;
-use tabtile_core::switcher::OverlayPosition;
+use tabtile_core::switcher::{AppScope, OverlayPosition};
 use tabtile_ipc::{
     AppInfo, ClientMsg, LoginState, Permission, RecordOutcome, ServerMsg, SettingsPage,
     UpdateStatus,
@@ -33,8 +33,8 @@ use model::{
     add_exception, add_ignored, binding_rows, custom_form, custom_rows, delete_custom,
     delete_exception, delete_ignored, delete_set, exception_mode, export_allowed, field_index,
     filter_rows, format_number, import_preview, layout_hint, on_hello, options, preview,
-    set_exception_hide, set_exception_mode, set_field, set_gap, set_show_delay, set_show_hints,
-    size_hint, validate_custom,
+    set_exception_hide, set_exception_mode, set_field, set_gap, set_group_by_app, set_show_delay,
+    set_show_hints, size_hint, validate_custom,
 };
 use model::{
     add_hover_ignored, adjacent_rows, delete_hover_ignored, display_boxes, display_rows, drag_hint,
@@ -708,6 +708,8 @@ impl App {
             ui.set_switcher_key(set.shortcut.label(mac).into());
             ui.set_switcher_keys(keycaps_model(&set.shortcut.keycaps(mac)));
             ui.set_switcher_hints(set.show_hints);
+            ui.set_switcher_group(set.group_by_app);
+            ui.set_switcher_group_available(set.apps != AppScope::Current);
         }
         let index = |f| i32::try_from(field_index(&m.cfg, cur, f)).unwrap_or(0);
         ui.set_switcher_style(index(SetField::Style));
@@ -1399,6 +1401,12 @@ fn main() -> Result<(), slint::PlatformError> {
         with_app(|a| {
             let cur = a.current_set();
             a.edit(move |c| set_show_hints(c, cur, on));
+        })
+    });
+    ui.on_switcher_group_toggled(|on| {
+        with_app(|a| {
+            let cur = a.current_set();
+            a.edit(move |c| set_group_by_app(c, cur, on));
         })
     });
     ui.on_switcher_position_changed(|i| {

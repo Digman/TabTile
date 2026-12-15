@@ -674,6 +674,116 @@ pub fn switcher_actions() -> bool {
             matches!(r, Err(PlatformError::Unsupported(_))),
             format!("{r:?}"),
         );
+        // 8. 合并项：G（G1、G2、G3 同一进程）、同一 exe 另一进程的 H1、遮挡窗口 X。激活 G1 后把其余窗口排到它后面，
+        // 另带一个已关闭窗口的 key（第 5 步关掉的 A）。不同进程的窗口之间先后不保证，只断言同进程顺序与都在 X 前。
+        let group = [
+            launch(
+                "tabtile-wa-G1",
+                &["--title", "tabtile-wa-G2", "--title", "tabtile-wa-G3"],
+            ),
+            launch("tabtile-wa-H1", &[]),
+            launch("tabtile-wa-X", &[]),
+        ];
+        let g2 = tabtile_platform::find_window("tabtile-wa-G2")
+            .map(|w| HWND(tabtile_platform::raw_handle(&w) as *mut _));
+        let g3 = tabtile_platform::find_window("tabtile-wa-G3")
+            .map(|w| HWND(tabtile_platform::raw_handle(&w) as *mut _));
+        let (Some((g1, _)), Some((h1, _)), Some((x, _)), Some(g2), Some(g3)) =
+            (group[0], group[1], group[2], g2, g3)
+        else {
+            c.check("group-launch", false, format!("{group:?} {g2:?} {g3:?}"));
+            kill_all();
+            return false;
+        };
+        // 窗口在 Z 序里的位置（0 为最前）；找不到时为 None。
+        let z = |h: HWND| {
+            use windows::Win32::UI::WindowsAndMessaging::{GW_HWNDNEXT, GetTopWindow, GetWindow};
+            // SAFETY: 只读遍历顶层窗口的 Z 序。
+            let mut cur = unsafe { GetTopWindow(None) }.ok();
+            let mut i = 0usize;
+            while let Some(w) = cur {
+                if w == h {
+                    return Some(i);
+                }
+                i += 1;
+                // SAFETY: 同上。
+                cur = unsafe { GetWindow(w, GW_HWNDNEXT) }.ok();
+            }
+            None
+        };
+        let before = |a: HWND, b: HWND| matches!((z(a), z(b)), (Some(i), Some(j)) if i < j);
+        let order = |names: &[(&str, HWND)]| {
+            let mut v: Vec<(Option<usize>, &str)> =
+                names.iter().map(|(n, h)| (z(*h), *n)).collect();
+            v.sort();
+            v.iter().map(|(_, n)| *n).collect::<Vec<_>>().join(">")
+        };
+        let raise = |keys: Vec<u64>| {
+            let front = key(g1);
+            on_main(move |_| {
+                let start = Instant::now();
+                tabtile_platform::raise_behind(front, &keys);
+                start.elapsed()
+            })
+        };
+        front(x);
+        let r = act(g1);
+        raise(vec![key(g2), key(h1), key(g3), key(a)]);
+        wait(300);
+        let names = [("G1", g1), ("G2", g2), ("G3", g3), ("H1", h1), ("X", x)];
+        c.check(
+            "group-raise",
+            r.is_ok()
+                && is_front(g1)
+                && before(g1, g2)
+                && before(g2, g3)
+                && before(g3, x)
+                && before(g1, h1)
+                && before(h1, x),
+            format!("{r:?} order={}", order(&names)),
+        );
+        // 9. 组里有一个已停住、尚未判为无响应的窗口 HH：raise_behind 不等它，其余窗口照常排好。
+        front(x);
+        let launched = Instant::now();
+        match launch("tabtile-wa-HH", &["--hang"]) {
+            Some((hh, _)) => {
+                wait(1000);
+                use windows::Win32::UI::WindowsAndMessaging::{IsHungAppWindow, IsIconic};
+                let here = manager().and_then(|vdm| on_current(&vdm, hh));
+                // SAFETY: 只读查询窗口状态。
+                let (iconic, hung) =
+                    unsafe { (IsIconic(hh).as_bool(), IsHungAppWindow(hh).as_bool()) };
+                let since = launched.elapsed().as_millis();
+                if !state(hh).2 || iconic || here != Some(true) || hung {
+                    c.check(
+                        "group-raise-busy",
+                        false,
+                        format!(
+                            "夹具无效 alive={} iconic={iconic} current={here:?} hung={hung} {since}ms",
+                            state(hh).2
+                        ),
+                    );
+                } else {
+                    let r = act(g1);
+                    let took = raise(vec![key(g2), key(hh), key(g3)]);
+                    wait(300);
+                    c.check(
+                        "group-raise-busy",
+                        r.is_ok()
+                            && took < Duration::from_millis(500)
+                            && is_front(g1)
+                            && before(g1, g2)
+                            && before(g2, g3)
+                            && before(g3, x),
+                        format!(
+                            "{r:?} took={took:?} since={since}ms order={}",
+                            order(&[("G1", g1), ("G2", g2), ("G3", g3), ("X", x), ("HH", hh)])
+                        ),
+                    );
+                }
+            }
+            None => c.check("group-raise-busy", false, "HH 没有启动"),
+        }
         kill_all();
         out!(
             "switcher-actions: {}",
@@ -1487,6 +1597,7 @@ fn sample_model(
             window: None,
             aspect: tabtile_core::switcher::DEFAULT_ASPECT,
             other_desktop: false,
+            windows: 1,
         })
         .collect();
     let solid = |r: u8, g: u8, b: u8| {
@@ -1929,6 +2040,7 @@ pub fn overlay_smoke() -> bool {
         kill_all();
         // 采集画面安排在原有输入与延时用例之后。
         crate::switcher::english_overlay_cases(&mut c);
+        crate::switcher::grouped_overlay_cases(&mut c);
         out!("overlay: {}", if c.passed() { "ok" } else { "fail" });
         c.passed()
     })
@@ -2126,6 +2238,7 @@ fn list_model(
             window: None,
             aspect: DEFAULT_ASPECT,
             other_desktop: false,
+            windows: 1,
         })
         .collect();
     model.selected = 1;
@@ -2689,6 +2802,7 @@ fn thumb_model(
             window: w.map(|h| h.0 as usize as u64),
             aspect: DEFAULT_ASPECT,
             other_desktop: false,
+            windows: 1,
         })
         .collect();
     model.selected = 0;
@@ -2787,6 +2901,9 @@ fn thumb_cases(c: &mut Cases, display: &tabtile_platform::Display) {
     long.tiles[0].app_name = "名字特别长的示例应用 😀 Example Application".into();
     long.tiles[0].badge = Some("最小化");
     long.tiles[1].badge = Some("其他桌面");
+    // 合并项的窗口数画在预览下方一行，不能被 DWM 实时缩略图盖住。
+    long.tiles[0].windows = 12;
+    long.tiles[1].windows = 2;
     show_model(&long, &vec![None; long.tiles.len()]);
     out!("overlay: capture-thumbs-long");
     std::thread::sleep(Duration::from_secs(3));

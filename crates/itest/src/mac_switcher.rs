@@ -647,6 +647,29 @@ pub fn switcher_actions() -> bool {
         );
         act(ItemId::Window(ka)).ok();
         settle(1000);
+        // 诊断（不计入通过判定）：离开全屏桌面后再切到隐藏应用的窗口，看它是否排到了最前。
+        on_main(move |_| {
+            if let Some(app) = NSRunningApplication::runningApplicationWithProcessIdentifier(h) {
+                app.hide();
+            }
+        });
+        harness::wait_until(Duration::from_secs(2), || app_state(h).0);
+        let desk = fresh_window(h, kh).map(|w| w.on_current_desktop);
+        let r = act(ItemId::Window(kh));
+        settle(1000);
+        refresh(vec![h, b, p1, p2, a]);
+        let top = snapshot()
+            .0
+            .windows
+            .into_iter()
+            .find(|w| !w.minimized && !w.app_hidden && w.on_current_desktop == Some(true))
+            .map(|w| (w.key, w.title));
+        out!(
+            "diag activate-hidden-front: {r:?} top={top:?} focus={:?} kh={kh} desk_before={desk:?}（Some(true) 走当前桌面分支，否则走跨桌面分支）",
+            focused_key()
+        );
+        act(ItemId::Window(ka)).ok();
+        settle(1000);
 
         // 4. 最小化往返。
         let r1 = perform(ActionKey::Minimize, ItemId::Window(ka));
@@ -753,6 +776,61 @@ pub fn switcher_actions() -> bool {
                 );
             }
             None => c.check("activate-windowless-reopens", false, "宿主没有启动"),
+        }
+
+        // 10. 合并项：G（G1、G2 同一进程）、同一应用另一进程的 H1、遮挡窗口 X（再一个宿主进程）。
+        //     应用激活只带出同一进程的窗口；raise_behind 另外激活 H、再激活回 G，应为 G1 > G2 > H1 > X，焦点在 G1。
+        on_main(|_| quit_hosts());
+        let group = [
+            launch(&["--title", "tabtile-act-G1", "--title", "tabtile-act-G2"]),
+            launch(&["--title", "tabtile-act-H1"]),
+            launch(&["--title", "tabtile-act-X"]),
+        ];
+        match group {
+            [Some(g), Some(hp), Some(x)] => {
+                settle(2000);
+                refresh(vec![g, hp, x]);
+                let (s, _) = snapshot();
+                let by_title = |t: &str| s.windows.iter().find(|w| w.title == t).map(|w| w.key);
+                match (
+                    by_title("tabtile-act-G1"),
+                    by_title("tabtile-act-G2"),
+                    by_title("tabtile-act-H1"),
+                    by_title("tabtile-act-X"),
+                ) {
+                    (Some(g1), Some(g2), Some(h1), Some(kx)) => {
+                        // 先排成 X > H1 > G2 > G1。
+                        for k in [g1, g2, h1, kx] {
+                            act(ItemId::Window(k)).ok();
+                            settle(600);
+                        }
+                        let names = [(g1, "G1"), (g2, "G2"), (h1, "H1"), (kx, "X")];
+                        let order = || {
+                            snapshot()
+                                .0
+                                .windows
+                                .iter()
+                                .filter_map(|w| names.iter().find(|(k, _)| *k == w.key))
+                                .map(|(_, n)| *n)
+                                .collect::<Vec<_>>()
+                                .join(">")
+                        };
+                        let before = order();
+                        let r = act(ItemId::Window(g1));
+                        on_main(move |_| tabtile_platform::raise_behind(g1, &[g2, h1]));
+                        settle(1000);
+                        let after = order();
+                        let focus = focused_key();
+                        c.check(
+                            "group-raise",
+                            r.is_ok() && after == "G1>G2>H1>X" && focus == Some(g1),
+                            format!("{r:?} before={before} after={after} focus={focus:?}"),
+                        );
+                    }
+                    other => c.check("group-raise", false, format!("快照里缺少窗口 {other:?}")),
+                }
+            }
+            other => c.check("group-raise", false, format!("宿主没有启动 {other:?}")),
         }
 
         on_main(|_| quit_hosts());
@@ -926,6 +1004,7 @@ fn sample_model(
             window: None,
             aspect: tabtile_core::switcher::DEFAULT_ASPECT,
             other_desktop: false,
+            windows: 1,
         })
         .collect();
     let solid = |r: u8, g: u8, b: u8| {
@@ -1115,6 +1194,7 @@ pub fn overlay_smoke() -> bool {
         list_cases(&mut c, screen);
         // 采集画面安排在原有输入与延时用例之后。
         crate::switcher::english_overlay_cases(&mut c);
+        crate::switcher::grouped_overlay_cases(&mut c);
         out!("overlay: {}", if c.passed() { "ok" } else { "fail" });
         c.passed()
     })
@@ -1312,6 +1392,7 @@ fn list_model(
             window: None,
             aspect: DEFAULT_ASPECT,
             other_desktop: false,
+            windows: 1,
         })
         .collect();
     model.selected = 1;
@@ -1859,6 +1940,7 @@ fn thumb_model(
                 _ => DEFAULT_ASPECT,
             },
             other_desktop: w.on_current_desktop == Some(false),
+            windows: 1,
         })
         .collect();
     if windowless {
@@ -1871,6 +1953,7 @@ fn thumb_model(
             window: None,
             aspect: DEFAULT_ASPECT,
             other_desktop: false,
+            windows: 1,
         });
     }
     model.selected = 0;

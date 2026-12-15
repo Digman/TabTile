@@ -43,6 +43,8 @@ pub struct Tile {
     pub aspect: f64,
     /// 窗口在其他桌面上（按桌面归属，与角标优先级无关）。
     pub other_desktop: bool,
+    /// 这一项代表的窗口数（见 `Item::windows`）；≥ 2 时画数字。
+    pub windows: usize,
 }
 
 /// 平台绘制浮层所需的全部内容。
@@ -167,6 +169,7 @@ pub fn overlay_model(
                     _ => DEFAULT_ASPECT,
                 },
                 other_desktop: i.other_desktop,
+                windows: i.windows,
             })
             .collect(),
         selected: s.selected(),
@@ -241,6 +244,9 @@ mod tests {
             size: (!windowless).then_some((1600, 1000)),
             capturable: !windowless,
             other_desktop: false,
+            windows: usize::from(!windowless),
+            by_app: false,
+            raise_also: Vec::new(),
         }
     }
 
@@ -262,6 +268,7 @@ mod tests {
             false,
         );
         other.other_desktop = true;
+        other.windows = 3;
         let mut unknown = item(ItemId::Window(4), "Term", "t", None, false);
         unknown.size = Some((0, 0));
         let items = vec![
@@ -290,6 +297,7 @@ mod tests {
         assert_eq!(t[1].window, None);
         // 角标为“全屏”时，其他桌面标志仍按桌面归属给出。
         assert!(t[2].other_desktop && t[2].window == Some(3));
+        assert_eq!((t[0].windows, t[2].windows), (1, 3));
         assert_eq!(
             (t[3].window, t[3].aspect, t[3].title.as_str()),
             (None, DEFAULT_ASPECT, "")

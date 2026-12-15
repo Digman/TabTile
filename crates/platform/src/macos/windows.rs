@@ -12,7 +12,7 @@ use objc2_app_kit::{
 };
 use objc2_application_services::AXUIElement;
 use objc2_core_foundation::{
-    CFArray, CFDictionary, CFNumber, CFRetained, CFString, CFType, CGPoint, CGRect,
+    CFArray, CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType, CGPoint, CGRect,
 };
 use objc2_core_graphics::{
     CGRectMakeWithDictionaryRepresentation, CGWindowListCopyWindowInfo, CGWindowListCreate,
@@ -20,6 +20,7 @@ use objc2_core_graphics::{
 };
 use objc2_foundation::NSError;
 use tabtile_core::geometry::display_for;
+use tabtile_core::repeat::WindowKey;
 
 use super::wininfo::{
     AxError, AxSource, ELEMENT_TIMEOUT, PidScan, WinAttrs, WinInfoCache, scan_pid,
@@ -553,6 +554,72 @@ fn press(element: &AXUIElement, action: &str) -> bool {
     unsafe {
         element.perform_action(&CFString::from_str(action))
             == objc2_application_services::AXError::Success
+    }
+}
+
+/// 把同一应用其他进程的窗口排到刚激活的代表窗口 `front` 之后（`keys` 从前到后）。应用激活已按原顺序带出与 `front`
+/// 同一进程的窗口，同一应用的其他进程却不会随之出来（2026-12-14 实测），所以这里只处理其他进程：先去掉同进程、
+/// 缓存里不确定在当前桌面、读不到“未最小化”的窗口；剩下的按进程分组，按各进程在 `keys` 里最后出现的位置从后往前，
+/// AXRaise 它的窗口（从后往前）后激活该进程，最后再 AXRaise `front` 并激活其进程。失败的窗口跳过并记日志；某进程
+/// 一个窗口都没抬起时不激活它，一个窗口都没抬起时不做任何激活。代表窗口在其他桌面时调用方不传窗口（见
+/// `Item::raise_also`）。必须在主线程调用。
+pub fn raise_behind(front: WindowKey, keys: &[WindowKey]) {
+    let front = front as u32;
+    let Some(front_pid) = window_pid(front) else {
+        return;
+    };
+    let minimized = |e: &SendElem| {
+        ax::attr(&e.0, "AXMinimized")
+            .and_then(|v| v.downcast::<CFBoolean>().ok())
+            .map(|b| b.as_bool())
+    };
+    let mut rest = Vec::new();
+    for &key in keys {
+        let wid = key as u32;
+        let Some(pid) = window_pid(wid).filter(|&p| p != front_pid) else {
+            continue;
+        };
+        match window_element(wid, pid) {
+            Some((elem, Some(true))) if minimized(&elem) == Some(false) => {
+                rest.push((pid, wid, elem));
+            }
+            _ => log::info!("switcher: raise_behind 跳过 {wid}"),
+        }
+    }
+    // 倒着看，进程第一次出现的先后即“最后出现的位置从后往前”。
+    let mut pids: Vec<i32> = Vec::new();
+    for (pid, _, _) in rest.iter().rev() {
+        if !pids.contains(pid) {
+            pids.push(*pid);
+        }
+    }
+    let mut raised_any = false;
+    for pid in pids {
+        let mut raised = false;
+        for (_, wid, elem) in rest.iter().rev().filter(|(p, _, _)| *p == pid) {
+            if press(&elem.0, "AXRaise") {
+                raised = true;
+            } else {
+                log::info!("switcher: raise_behind 抬起 {wid} 失败");
+            }
+        }
+        if !raised {
+            continue;
+        }
+        raised_any = true;
+        if !bring_app_front(pid) {
+            log::info!("switcher: raise_behind 激活进程 {pid} 失败");
+        }
+    }
+    if !raised_any {
+        return;
+    }
+    match window_element(front, front_pid) {
+        Some((elem, _)) if press(&elem.0, "AXRaise") => {}
+        _ => log::info!("switcher: raise_behind 抬起代表窗口 {front} 失败"),
+    }
+    if !bring_app_front(front_pid) {
+        log::info!("switcher: raise_behind 激活回进程 {front_pid} 失败");
     }
 }
 

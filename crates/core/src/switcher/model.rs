@@ -77,4 +77,10 @@ pub struct Item {
     pub capturable: bool,
     /// 窗口在其他桌面上（按桌面归属，与角标的优先级无关）。
     pub other_desktop: bool,
+    /// 这一项代表的窗口数：普通窗口项 1，合并项为该应用参与合并的窗口数，无窗口应用 0。
+    pub windows: usize,
+    /// 这一项代表整个应用（本套开启合并时、应用标识非空的窗口项）；会话刷新时按应用认同一项。
+    pub by_app: bool,
+    /// 切换到这一项后要排在它之后的同应用窗口，按快照前后顺序；不合并时为空。
+    pub raise_also: Vec<WindowKey>,
 }

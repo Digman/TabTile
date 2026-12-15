@@ -2,14 +2,16 @@
 
 use std::time::{Duration, Instant};
 
+use tabtile_core::repeat::WindowKey;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetForegroundWindow, IsIconic, IsZoomed, PostMessageW, SW_MINIMIZE, SW_RESTORE,
-    ShowWindow, WM_CLOSE,
+    EnumWindows, GetForegroundWindow, IsHungAppWindow, IsIconic, IsWindow, IsZoomed, PostMessageW,
+    SW_MINIMIZE, SW_RESTORE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SetWindowPos, ShowWindow, WM_CLOSE,
 };
 use windows::core::BOOL;
 
-use super::snapshot::real_pid;
+use super::snapshot::{on_current, real_pid};
 use super::{Window, bring_to_front, ensure_responsive, set_maximized};
 use crate::{ActionKey, ItemId, PlatformError};
 
@@ -48,6 +50,41 @@ pub fn activate(item: &ItemId) -> Result<(), PlatformError> {
             return Err(PlatformError::Timeout(tabtile_core::i18n::FOREGROUND));
         }
         std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// 把同一应用的其他窗口排到刚激活的代表窗口 `front` 之后（`keys` 从前到后）：按逆序逐个插在 `front` 之后，
+/// 结果保持 `keys` 的先后，但不同线程的窗口各自异步处理，彼此先后不保证。已关闭、最小化、已无响应或确定不在当前虚拟桌面的窗口跳过。
+/// 插在已激活的 `front` 之后，是因为后台进程直接置顶排不到前台窗口前面（2026-12-14 实测）；用 `SWP_ASYNCWINDOWPOS` 投递，
+/// 不等目标窗口处理，停住的窗口不会卡住主线程。必须在主线程调用（虚拟桌面查询在主线程初始化）。
+pub fn raise_behind(front: WindowKey, keys: &[WindowKey]) {
+    let front = HWND(front as usize as *mut _);
+    for &key in keys.iter().rev() {
+        let hwnd = HWND(key as usize as *mut _);
+        // SAFETY: 只读查询窗口状态。
+        let skip = unsafe {
+            !IsWindow(Some(hwnd)).as_bool()
+                || IsIconic(hwnd).as_bool()
+                || IsHungAppWindow(hwnd).as_bool()
+        } || on_current(hwnd) == Some(false);
+        if skip {
+            log::info!("switcher: raise_behind 跳过 {key}");
+            continue;
+        }
+        // SAFETY: 只调整 Z 序，不移动、不改大小、不激活，异步投递给目标窗口的线程。
+        if let Err(e) = unsafe {
+            SetWindowPos(
+                hwnd,
+                Some(front),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
+            )
+        } {
+            log::info!("switcher: raise_behind {key} 失败 {e}");
+        }
     }
 }
 

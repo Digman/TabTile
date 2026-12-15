@@ -26,6 +26,8 @@ pub trait SwitcherOps {
     fn activate(&self, item: &ItemId) -> Result<(), PlatformError>;
     /// 对列表项执行切换器内的操作。
     fn perform(&self, action: ActionKey, item: &ItemId) -> Result<(), PlatformError>;
+    /// 把同一应用的其他窗口 `keys`（从前到后）排到刚切换到的代表窗口 `front` 之后。
+    fn raise_behind(&self, front: WindowKey, keys: &[WindowKey]);
     /// 请求一批应用的图标（应用标识与图标路径），完成时平台投递 `IconsReady`。
     fn request_icons(&self, apps: Vec<(AppId, String)>);
     /// 是否已授予屏幕录制权限（缩略图样式截图需要；Windows 恒为 true）。
@@ -104,6 +106,10 @@ impl SwitcherOps for RealSwitcherOps {
 
     fn activate(&self, item: &ItemId) -> Result<(), PlatformError> {
         tabtile_platform::activate(item)
+    }
+
+    fn raise_behind(&self, front: WindowKey, keys: &[WindowKey]) {
+        tabtile_platform::raise_behind(front, keys);
     }
 
     fn perform(&self, action: ActionKey, item: &ItemId) -> Result<(), PlatformError> {
@@ -646,7 +652,8 @@ impl SwitcherController {
 
     /// 平台报告过的窗口已不存在：删除它的最近使用记录。图标留到应用退出时释放：应用关掉最后一个窗口
     /// 后仍在运行，下次打开切换器不必重新取图标。
-    /// 会话列表里有它时立即按新快照刷新（不等合并的窗口变化通知），松开时不会切向已销毁的窗口。
+    /// 会话列表里有它、或它属于列表里某个合并项的应用时立即按新快照刷新（不等合并的窗口变化通知），
+    /// 松开时不会切向或排列已销毁的窗口。
     pub fn on_window_gone(
         &mut self,
         key: WindowKey,
@@ -654,11 +661,13 @@ impl SwitcherController {
         ops: &impl SwitcherOps,
         ui: &mut impl SwitcherUi,
     ) {
+        // 合并项里不是代表的窗口不在列表项里，按它所属的应用认（窗口数、要排列的窗口都要更新）。
+        let app = self.window_app.get(&key).map(|(_, app)| app);
         let listed = self.active.as_ref().is_some_and(|a| {
             a.session
                 .items()
                 .iter()
-                .any(|i| i.id == ItemId::Window(key))
+                .any(|i| i.id == ItemId::Window(key) || (i.by_app && Some(&i.app) == app))
         });
         self.recency.forget_window(key);
         self.window_app.remove(&key);
@@ -781,10 +790,24 @@ impl SwitcherController {
             match o {
                 Output::Redraw => redraw = true,
                 Output::SwitchTo(id) => {
+                    // 合并项：切换成功后把同一应用的其他窗口排到它后面；结束会话前先取出（鼠标点的项可能不是选中项）。
+                    let behind = self
+                        .active
+                        .as_ref()
+                        .and_then(|a| a.session.items().iter().find(|i| i.id == id))
+                        .map(|i| i.raise_also.clone())
+                        .unwrap_or_default();
                     self.end(ui);
                     log::info!("switcher: switch to {id:?}");
-                    if let Err(e) = ops.activate(&id) {
-                        log::warn!("switcher: 切换到 {id:?} 失败：{e}");
+                    match ops.activate(&id) {
+                        Err(e) => log::warn!("switcher: 切换到 {id:?} 失败：{e}"),
+                        Ok(()) => {
+                            if let ItemId::Window(front) = id
+                                && !behind.is_empty()
+                            {
+                                ops.raise_behind(front, &behind);
+                            }
+                        }
                     }
                     return false;
                 }
@@ -1688,6 +1711,125 @@ mod tests {
             ops.calls(),
             vec!["perform(Close,Window(2))", "activate(Window(3))"]
         );
+    }
+
+    /// 应用 a 的窗口 1、2 与应用 c 的窗口 3。
+    fn grouped_snap() -> Snapshot {
+        snap(vec![wr(1, 10, "a"), wr(2, 10, "a"), wr(3, 30, "c")])
+    }
+
+    /// 第一套开启“同一应用的窗口合并为一项”。
+    fn grouped_cfg() -> Config {
+        let mut c = cfg();
+        c.switcher.sets[0].group_by_app = true;
+        c
+    }
+
+    /// 打开第一套并选中第一项（默认选中第二项，退一项）。
+    fn open_first(
+        c: &mut SwitcherController,
+        cfg: &Config,
+        ops: &FakeSwitcherOps,
+        ui: &mut FakeUi,
+    ) {
+        c.on_open((cfg, Lang::Zh), 0, false, 0, ops, ui);
+        c.on_input(cfg, key(NavKey::Prev, 50), ops, ui);
+    }
+
+    #[test]
+    fn switch_to_group_activates_then_raises_behind() {
+        let ops = FakeSwitcherOps::new(vec![grouped_snap()]);
+        let mut ui = FakeUi::default();
+        let mut c = SwitcherController::new();
+        let cfg = grouped_cfg();
+        open_first(&mut c, &cfg, &ops, &mut ui);
+        c.on_input(&cfg, Input::HoldReleased, &ops, &mut ui);
+        assert_eq!(
+            ops.calls(),
+            vec!["activate(Window(1))", "raise_behind(1,[2])"]
+        );
+    }
+
+    #[test]
+    fn switch_to_plain_item_does_not_raise() {
+        let ops = FakeSwitcherOps::new(vec![grouped_snap()]);
+        let mut ui = FakeUi::default();
+        let mut c = SwitcherController::new();
+        let cfg = cfg();
+        open_first(&mut c, &cfg, &ops, &mut ui);
+        c.on_input(&cfg, Input::HoldReleased, &ops, &mut ui);
+        assert_eq!(ops.calls(), vec!["activate(Window(1))"]);
+    }
+
+    #[test]
+    fn failed_activate_skips_raise() {
+        let ops = FakeSwitcherOps::new(vec![grouped_snap()]);
+        ops.fail_activate.set(true);
+        let mut ui = FakeUi::default();
+        let mut c = SwitcherController::new();
+        let cfg = grouped_cfg();
+        open_first(&mut c, &cfg, &ops, &mut ui);
+        c.on_input(&cfg, Input::HoldReleased, &ops, &mut ui);
+        assert_eq!(ops.calls(), vec!["activate(Window(1))"]);
+    }
+
+    #[test]
+    fn close_representative_keeps_group_selected() {
+        // 在合并项上按 W 关掉代表窗口 1 后立即松开：合并项留在原位、改由 2 代表，切到 2。
+        let after = snap(vec![wr(2, 10, "a"), wr(3, 30, "c")]);
+        let ops = FakeSwitcherOps::new(vec![grouped_snap(), after]);
+        let mut ui = FakeUi::default();
+        let mut c = SwitcherController::new();
+        let cfg = grouped_cfg();
+        open_first(&mut c, &cfg, &ops, &mut ui);
+        c.on_input(
+            &cfg,
+            key(NavKey::Action(ActionKey::Close), 100),
+            &ops,
+            &mut ui,
+        );
+        c.on_input(&cfg, Input::HoldReleased, &ops, &mut ui);
+        assert_eq!(
+            ops.calls(),
+            vec!["perform(Close,Window(1))", "activate(Window(2))"]
+        );
+    }
+
+    #[test]
+    fn window_gone_keeps_group_selected() {
+        // Windows 的 W 是异步关闭：即时快照仍有 1，随后收到 1 的销毁通知，再松开切到 2。
+        let after = snap(vec![wr(2, 10, "a"), wr(3, 30, "c")]);
+        let ops = FakeSwitcherOps::new(vec![grouped_snap(), grouped_snap(), after]);
+        let mut ui = FakeUi::default();
+        let mut c = SwitcherController::new();
+        let cfg = grouped_cfg();
+        open_first(&mut c, &cfg, &ops, &mut ui);
+        c.on_input(
+            &cfg,
+            key(NavKey::Action(ActionKey::Close), 100),
+            &ops,
+            &mut ui,
+        );
+        c.on_window_gone(1, &cfg, &ops, &mut ui);
+        c.on_input(&cfg, Input::HoldReleased, &ops, &mut ui);
+        assert_eq!(
+            ops.calls(),
+            vec!["perform(Close,Window(1))", "activate(Window(2))"]
+        );
+    }
+
+    #[test]
+    fn window_gone_of_group_member_refreshes() {
+        // 合并项里不是代表的窗口 2 在别处被关掉：要按新快照刷新，松开时不再排列已不在的 2。
+        let after = snap(vec![wr(1, 10, "a"), wr(3, 30, "c")]);
+        let ops = FakeSwitcherOps::new(vec![grouped_snap(), after]);
+        let mut ui = FakeUi::default();
+        let mut c = SwitcherController::new();
+        let cfg = grouped_cfg();
+        open_first(&mut c, &cfg, &ops, &mut ui);
+        c.on_window_gone(2, &cfg, &ops, &mut ui);
+        c.on_input(&cfg, Input::HoldReleased, &ops, &mut ui);
+        assert_eq!(ops.calls(), vec!["activate(Window(1))"]);
     }
 
     #[test]

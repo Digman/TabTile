@@ -33,8 +33,8 @@ pub use session::{
 };
 pub use update::{fetch_release, open_url};
 pub use windows::{
-    activate, ax_cache_contains, perform, refresh_window_info, refresh_window_info_blocking,
-    remote_token_create_times, snapshot,
+    activate, ax_cache_contains, perform, raise_behind, refresh_window_info,
+    refresh_window_info_blocking, remote_token_create_times, snapshot,
 };
 
 use std::path::PathBuf;

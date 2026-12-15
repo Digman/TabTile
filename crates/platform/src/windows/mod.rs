@@ -63,7 +63,7 @@ pub use numbers::display_number_frames;
 pub use overlay::{overlay_frame, overlay_preview_frame, overlay_preview_kind, overlay_tile_frame};
 pub use rawinput::{HookHealth, hook_health};
 pub use snapshot::snapshot;
-pub use switch::{activate, perform};
+pub use switch::{activate, perform, raise_behind};
 pub use switchable::{DesktopClass, WindowFlags, desktop_class, is_switchable};
 pub use update::{fetch_release, open_url};
 pub use window::{compensate, is_layout_target};

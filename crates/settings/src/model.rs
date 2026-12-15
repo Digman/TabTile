@@ -798,6 +798,19 @@ pub fn set_show_hints(cfg: &mut Config, set: usize, on: bool) -> Result<(), Labe
     Ok(())
 }
 
+/// 第 `set` 套的“同一应用的窗口合并为一项”。
+///
+/// # Errors
+/// 套不存在时返回“目标不存在”。
+pub fn set_group_by_app(cfg: &mut Config, set: usize, on: bool) -> Result<(), Label> {
+    cfg.switcher
+        .sets
+        .get_mut(set)
+        .ok_or(i18n::NO_TARGET)?
+        .group_by_app = on;
+    Ok(())
+}
+
 /// 删除第 `set` 套（其后各套前移）。
 ///
 /// # Errors
@@ -1513,6 +1526,15 @@ mod tests {
         set_show_hints(&mut cfg, 1, false).unwrap();
         assert!(!cfg.switcher.sets[1].show_hints);
         assert!(cfg.switcher.sets[0].show_hints);
+    }
+
+    #[test]
+    fn group_by_app_toggles_per_set() {
+        let mut cfg = Config::default();
+        set_group_by_app(&mut cfg, 1, true).unwrap();
+        assert!(cfg.switcher.sets[1].group_by_app);
+        assert!(!cfg.switcher.sets[0].group_by_app);
+        assert_eq!(set_group_by_app(&mut cfg, 9, true), Err(i18n::NO_TARGET));
     }
 
     #[test]

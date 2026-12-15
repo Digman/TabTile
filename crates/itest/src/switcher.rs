@@ -51,6 +51,9 @@ pub(crate) fn english_overlay_cases(c: &mut Cases) {
             size: Some((800, 600)),
             capturable: false,
             other_desktop: false,
+            windows: 1,
+            by_app: false,
+            raise_also: Vec::new(),
         })
         .collect();
         let session =
@@ -66,6 +69,73 @@ pub(crate) fn english_overlay_cases(c: &mut Cases) {
         let shown =
             harness::on_main(move |ctl| ctl.show_overlay(&model, &vec![None; count]).is_some());
         c.check(name, shown, format!("language=en windows={count}"));
+        if shown {
+            out!("overlay: capture-{name}");
+            std::thread::sleep(Duration::from_secs(4));
+        }
+        harness::on_main(|ctl| ctl.hide_overlay());
+    }
+}
+
+/// 合并项的窗口数（英文界面）：走生产浮层建模，三种样式各显示几秒，给宿主留出截图时间。
+/// 覆盖一位与两位窗口数、单窗口项不画数字、窗口数与 Minimized / Other Desktop 角标并排、
+/// 超长应用名（缩略图选中卡先省略应用名）与最窄的缩略图卡片；预览一律退回图标。
+pub(crate) fn grouped_overlay_cases(c: &mut Cases) {
+    use tabtile_core::i18n::Lang;
+    use tabtile_core::switcher::{
+        Badge, Item, ItemId, Session, Style, columns, overlay_model, style_layout,
+    };
+
+    let Some(display) = harness::on_main(|_| tabtile_platform::displays())
+        .into_iter()
+        .next()
+    else {
+        c.check("grouped-overlay-display", false, "没有显示器");
+        return;
+    };
+    let items: Vec<Item> = [
+        ("Files", 1, None, (800, 600)),
+        ("Notes", 2, None, (800, 600)),
+        ("Terminal", 12, Some(Badge::Minimized), (300, 900)),
+        (
+            "A Very Long Application Name",
+            2,
+            Some(Badge::OtherDesktop),
+            (800, 600),
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(index, (app, windows, badge, size))| Item {
+        id: ItemId::Window(1 + index as u64),
+        app: app.into(),
+        app_name: app.into(),
+        icon_path: String::new(),
+        title: format!("{app} window"),
+        badge,
+        windowless: false,
+        size: Some(size),
+        capturable: false,
+        other_desktop: badge == Some(Badge::OtherDesktop),
+        windows,
+        by_app: true,
+        raise_also: Vec::new(),
+    })
+    .collect();
+    let n = items.len();
+    let session = Session::open(items, false, false, columns(&display, n)).expect("至少一项");
+    for (style, selected) in [
+        (Style::Icons, 2),
+        (Style::Thumbnails, 2),
+        (Style::Thumbnails, 3),
+        (Style::List, 3),
+    ] {
+        let mut model = overlay_model(&session, true, cfg!(windows), &display, style, Lang::En);
+        model.selected = selected;
+        model.layout = style_layout(&model, 0, Some(selected));
+        let name = format!("grouped-{style:?}-{selected}").to_lowercase();
+        let shown = harness::on_main(move |ctl| ctl.show_overlay(&model, &vec![None; n]).is_some());
+        c.check(&name, shown, "language=en");
         if shown {
             out!("overlay: capture-{name}");
             std::thread::sleep(Duration::from_secs(4));
@@ -106,6 +176,7 @@ pub(crate) enum K {
     Left,
     /// ` 键（第二套默认组合 Alt+`）。
     Grave,
+    M,
 }
 
 /// 受控配置的常驻程序实例：配置与日志路径、进程号。
@@ -414,6 +485,270 @@ pub fn switcher() -> bool {
         out!("switcher: {}", if c.passed() { "ok" } else { "fail" });
         c.passed()
     })
+}
+
+/// `switcher-group [--hide-app <应用标识>]...` 子命令：“同一应用的窗口合并为一项”的端到端用例，驱动真实常驻程序（临时配置）。
+/// 每个 `--hide-app` 在临时配置里加一条隐藏的例外：测试机上开着的个人应用不进列表，截图里不出现它们的窗口内容，
+/// 也不会被误发按键。
+pub fn switcher_group(args: &[String]) -> bool {
+    let hidden: Vec<String> = args
+        .windows(2)
+        .filter(|p| p[0] == "--hide-app")
+        .map(|p| p[1].clone())
+        .collect();
+    harness::run(move || {
+        let mut c = Cases::new();
+        let dir = std::env::temp_dir().join("tabtile-itest-group");
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::create_dir_all(&dir);
+        let mut app = App {
+            config: dir.join("config.json"),
+            log: dir.join("logs").join("tabtile.log"),
+            pid: None,
+        };
+        group_cases(&mut c, &mut app, &hidden);
+        plat::stop_app();
+        plat::kill_all();
+        out!("switcher-group: {}", if c.passed() { "ok" } else { "fail" });
+        c.passed()
+    })
+}
+
+/// 快照里标题为 `title` 的窗口号。
+fn key_by_title(title: &str) -> Option<u64> {
+    harness::on_main(|_| tabtile_platform::snapshot())
+        .windows
+        .iter()
+        .find(|w| w.title == title)
+        .map(|w| w.key)
+}
+
+/// `keys` 在当前快照里的前后顺序（从前到后，只含仍存在的窗口）。
+fn z_order(keys: &[u64]) -> Vec<u64> {
+    harness::on_main(|_| tabtile_platform::snapshot())
+        .windows
+        .iter()
+        .map(|w| w.key)
+        .filter(|k| keys.contains(k))
+        .collect()
+}
+
+/// 窗口 `key` 在当前快照里是否最小化。
+fn minimized(key: u64) -> bool {
+    harness::on_main(|_| tabtile_platform::snapshot())
+        .windows
+        .iter()
+        .any(|w| w.key == key && w.minimized)
+}
+
+/// 合并项用例：同一应用的 G（G1、G2、G3 同一进程）与 H1（另一进程），另一应用的 X。
+/// 第一套 Alt+Tab 合并、第二套 Alt+` 不合并，其余相同（全部应用、按最近使用）。`hidden` 为要隐藏的应用（见 `switcher_group`）。
+fn group_cases(c: &mut Cases, app: &mut App, hidden: &[String]) {
+    let mut cfg = base_config();
+    let mut grouped = driven(&mut cfg).clone();
+    grouped.group_by_app = true;
+    let mut plain = grouped.clone();
+    plain.shortcut = "alt+grave".parse().expect("合法的组合");
+    plain.group_by_app = false;
+    cfg.switcher.sets = vec![grouped, plain];
+    cfg.exceptions = hidden
+        .iter()
+        .map(|a| Exception {
+            app: a.clone(),
+            hide: true,
+            no_intercept: NoIntercept::Never,
+        })
+        .collect();
+    let titles = ["tabtile-gr-G1", "tabtile-gr-G2", "tabtile-gr-G3"];
+    let Some(g) = plat::launch(titles[0], &["--title", titles[1], "--title", titles[2]]) else {
+        c.check("group-setup", false, "宿主 G 没有启动");
+        return;
+    };
+    let Some(h1) = plat::launch("tabtile-gr-H1", &[]) else {
+        c.check("group-setup", false, "宿主 H 没有启动");
+        return;
+    };
+    let keys: Vec<Option<u64>> = titles.iter().map(|t| key_by_title(t)).collect();
+    let [Some(k1), Some(k2), Some(k3)] = keys[..] else {
+        c.check("group-setup", false, format!("取不到 G 的窗口号 {keys:?}"));
+        return;
+    };
+    let Some((x, close_x)) = plat::launch_other() else {
+        c.check("group-setup", false, "另一应用的窗口没有出现");
+        return;
+    };
+    let host = |key| Host { pid: g.pid, key };
+    let (g1, g2, g3) = (host(k1), host(k2), host(k3));
+    if !app.start(c, "group-ready", &cfg, &[]) {
+        let _ = close_x();
+        return;
+    }
+    // 最近使用：X > G1 > G2 > G3 > H1（常驻程序只记录它启动之后的焦点变化）。
+    let focused = [h1, g3, g2, g1, x].into_iter().all(|h| {
+        let ok = plat::focus(h);
+        std::thread::sleep(Duration::from_millis(300));
+        ok
+    });
+    let members = [g1.id(), g2.id(), g3.id(), h1.id()];
+
+    // 1. 列表：G、H 合为一项、由最近用过的 G1 代表，X 在它前面；第二项默认选中（合并项）。
+    let Some(from) = open_session(app) else {
+        plat::hold(false);
+        c.check("group-merge", false, "等不到 switcher: open");
+        let _ = close_x();
+        return;
+    };
+    let items = last_items(app, from).unwrap_or_default();
+    let listed = items.iter().filter(|id| members.contains(id)).count();
+    c.check(
+        "group-merge",
+        focused && items.first() == Some(&x.id()) && items.get(1) == Some(&g1.id()) && listed == 1,
+        format!(
+            "focused={focused} items={items:?} x={} g1={}",
+            x.id(),
+            g1.id()
+        ),
+    );
+    // 截图核对窗口数（应为 4）：浮层保持显示几秒。
+    out!("overlay: capture-group-count");
+    std::thread::sleep(Duration::from_secs(4));
+
+    // 2. 松开切到合并项：G1 成为焦点窗口，同组窗口都排到 X 之前并保持原先的前后顺序。macOS 按进程成组带出，
+    // 应为 G1 > G2 > G3 > H1 > X；Windows 不同进程的窗口之间不保证先后（规格第 4 条），只要求 G1 > G2 > G3 > X
+    // 且 G1 > H1 > X。
+    let mark = app.mark();
+    plat::hold(false);
+    let switched = app
+        .wait(mark, &format!("switcher: switch to {}", g1.id()), ACTION)
+        .is_some();
+    std::thread::sleep(Duration::from_millis(800));
+    let order = z_order(&[k1, k2, k3, h1.key, x.key]);
+    let at = |k: u64| order.iter().position(|&o| o == k);
+    let ordered = if cfg!(target_os = "macos") {
+        order == [k1, k2, k3, h1.key, x.key]
+    } else {
+        order.len() == 5
+            && at(k1) < at(k2)
+            && at(k2) < at(k3)
+            && at(k3) < at(x.key)
+            && at(k1) < at(h1.key)
+            && at(h1.key) < at(x.key)
+    };
+    let focused_key = || {
+        harness::on_main(|_| {
+            tabtile_platform::focused_window()
+                .and_then(|w| tabtile_platform::window_info(&w).ok())
+                .map(|i| i.key)
+        })
+    };
+    let front = focused_key();
+    c.check(
+        "group-switch",
+        switched && ordered && front == Some(k1),
+        format!(
+            "switched={switched} order={order:?} g1..3,h1,x={:?} focused={front:?}",
+            [k1, k2, k3, h1.key, x.key]
+        ),
+    );
+
+    // 3. 不合并的一套按最近使用：前两项为 G1、X（排列其他窗口时激活过的 H 不应因此排到前面）。
+    let from = app.mark();
+    plat::hold(true);
+    plat::tap(K::Grave);
+    let opened = app.wait(from, "switcher: open set=1", ACTION).is_some();
+    let items = last_items(app, from).unwrap_or_default();
+    cancel_session();
+    c.check(
+        "group-recent-plain",
+        opened && items.get(..2) == Some(&[g1.id(), x.id()][..]),
+        format!("opened={opened} items={items:?}"),
+    );
+    std::thread::sleep(Duration::from_millis(300));
+
+    // 4. 在合并项上按 W：只关代表窗口 G1，合并项留在原位、改由下一个最近用过的 G2 代表并保持选中。
+    let Some(from) = open_session(app) else {
+        plat::hold(false);
+        c.check("group-close", false, "等不到 switcher: open");
+        let _ = close_x();
+        return;
+    };
+    let before = last_items(app, from).unwrap_or_default();
+    let pos = before.iter().position(|id| *id == g1.id());
+    if pos.is_none() || !select(app, from, &g1) {
+        cancel_session();
+        c.check(
+            "group-close",
+            false,
+            format!("没选中合并项，未发送 W：{before:?}"),
+        );
+        let _ = close_x();
+        return;
+    }
+    let mark = app.mark();
+    plat::tap(K::W);
+    let gone = harness::wait_until(ACTION, || !plat::window_exists(g1));
+    let rest = [g2.id(), g3.id(), h1.id()];
+    let at_pos = |items: &[String]| pos.and_then(|p| items.get(p)).cloned();
+    let refreshed = harness::wait_until(ACTION, || {
+        last_items(app, mark)
+            .and_then(|items| at_pos(&items))
+            .is_some_and(|id| rest.contains(&id))
+    });
+    let after = last_items(app, mark).unwrap_or_default();
+    let rep = at_pos(&after);
+    let sel = current_selected(app, mark);
+    let others_alive = [g2, g3, h1].into_iter().all(plat::window_exists);
+    let closed = gone && refreshed && others_alive && rep == Some(g2.id()) && sel == rep;
+    c.check(
+        "group-close",
+        closed,
+        format!("gone={gone} refreshed={refreshed} others_alive={others_alive} before={before:?} after={after:?} sel={sel:?}"),
+    );
+    // 关闭或选中不对时，M 会落到别的项上，不再继续。
+    if !closed {
+        cancel_session();
+        c.check("group-minimize", false, "W 用例未通过，未发送 M");
+        let _ = close_x();
+        return;
+    }
+
+    // 5. 再按 M：只最小化代表 G2（最小化窗口仍显示，窗口数不变），G3、H1 不受影响。最小化后系统把焦点交给
+    // 另一个窗口：macOS 为同进程的 G3；Windows 为 Z 序里的下一个窗口，G3 与 H1 谁在前不定（规格第 4 条）。
+    // 接过焦点的成员随之成为最近用过的，刷新后由它代表；焦点不在 G3、H1 上时按原先的最近使用由 G3 代表。
+    let none_minimized = [g2, g3, h1].into_iter().all(|h| !minimized(h.key));
+    let mark = app.mark();
+    plat::tap(K::M);
+    let mini = harness::wait_until(Duration::from_secs(2), || minimized(g2.key));
+    std::thread::sleep(Duration::from_millis(300));
+    let focus = focused_key();
+    let want = [g3, h1]
+        .into_iter()
+        .find(|h| Some(h.key) == focus)
+        .unwrap_or(g3)
+        .id();
+    let changed = harness::wait_until(Duration::from_secs(2), || {
+        last_items(app, mark).and_then(|items| at_pos(&items)) == Some(want.clone())
+    });
+    let after = last_items(app, mark).unwrap_or_default();
+    let rep = at_pos(&after);
+    let sel = current_selected(app, mark);
+    let untouched = [g3, h1]
+        .into_iter()
+        .all(|h| plat::window_exists(h) && !minimized(h.key));
+    c.check(
+        "group-minimize",
+        none_minimized && mini && changed && untouched && rep == Some(want.clone()) && sel == rep,
+        format!(
+            "none_minimized={none_minimized} minimized={mini} focused={focus:?} want={want} changed={changed} untouched={untouched} after={after:?} sel={sel:?}"
+        ),
+    );
+    // 截图核对窗口数（应为 3）。
+    out!("overlay: capture-group-after-m");
+    std::thread::sleep(Duration::from_secs(4));
+    cancel_session();
+    if let Err(e) = close_x() {
+        c.check("group-cleanup", false, e);
+    }
 }
 
 /// `thumbs-auth` 子命令（仅 macOS，需要用户参与）：常驻程序在屏幕录制授权前、同一进程授权后、重启后
@@ -1822,6 +2157,39 @@ pub(crate) mod plat {
         win_switcher::front(HWND(h.key as usize as *mut _))
     }
 
+    /// 让这个窗口成为前台（Windows 的前台本来就是窗口级）。
+    pub fn focus(h: Host) -> bool {
+        make_front(h)
+    }
+
+    /// 另一个应用的窗口：字符映射表（系统自带、单窗口、不含用户内容），返回它的窗口与结束它的清理函数。
+    pub fn launch_other() -> Option<(Host, super::Cleanup)> {
+        let mut child = std::process::Command::new(r"C:\Windows\System32\charmap.exe")
+            .spawn()
+            .ok()?;
+        let pid = child.id();
+        let mut key = None;
+        crate::harness::wait_until(Duration::from_secs(5), || {
+            key = crate::harness::on_main(|_| tabtile_platform::snapshot())
+                .windows
+                .iter()
+                .find(|w| w.pid == pid)
+                .map(|w| w.key);
+            key.is_some()
+        });
+        let Some(key) = key else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        };
+        let cleanup: super::Cleanup = Box::new(move || {
+            child.kill().map_err(|e| e.to_string())?;
+            let _ = child.wait();
+            Ok(())
+        });
+        Some((Host { pid, key }, cleanup))
+    }
+
     /// 由切换器日志里的 `Window(句柄)` 找到它所属的进程号。
     pub fn pid_of(id: &str) -> Option<u32> {
         let key: usize = id
@@ -1847,6 +2215,7 @@ pub(crate) mod plat {
             K::Escape => 0x1B,
             K::Left => 0x25,
             K::Grave => 0xC0,
+            K::M => 0x4D,
         };
         win_switcher::keys(&[(vk, true), (vk, false)]);
         std::thread::sleep(Duration::from_millis(40));
@@ -2118,11 +2487,11 @@ pub(crate) mod plat {
     /// 本测试启动的常驻程序进程号。
     static STARTED: std::sync::Mutex<Vec<i32>> = std::sync::Mutex::new(Vec::new());
 
-    /// 正在运行的常驻程序实例（在主线程查询）。
-    fn app_pids() -> Vec<i32> {
-        on_main(|_| {
+    /// 包标识为 `bundle` 的正在运行的进程（在主线程查询）。
+    fn app_pids(bundle: &'static str) -> Vec<i32> {
+        on_main(move |_| {
             NSRunningApplication::runningApplicationsWithBundleIdentifier(&NSString::from_str(
-                APP_ID,
+                bundle,
             ))
             .iter()
             .map(|a| a.processIdentifier())
@@ -2133,7 +2502,7 @@ pub(crate) mod plat {
     /// 后台启动常驻程序（`open -g -n` 不抢前台），返回新实例的进程号（3 秒内出现唯一一个新实例时）。
     /// `mac::start_app` 要求在主线程运转运行循环，本测试在后台线程，所以另行实现。
     pub fn start_app(config: &Path, _extra: &[&str]) -> Option<u32> {
-        let before = app_pids();
+        let before = app_pids(APP_ID);
         let app = crate::mac::host_app().with_file_name("TabTile.app");
         let ok = std::process::Command::new("/usr/bin/open")
             .args(["-g", "-n"])
@@ -2152,7 +2521,7 @@ pub(crate) mod plat {
         }
         let mut new = Vec::new();
         harness::wait_until(Duration::from_secs(3), || {
-            new = app_pids()
+            new = app_pids(APP_ID)
                 .into_iter()
                 .filter(|p| !before.contains(p))
                 .collect();
@@ -2262,6 +2631,64 @@ pub(crate) mod plat {
         harness::wait_until(Duration::from_secs(2), || front_pid() == Some(h.pid))
     }
 
+    /// 让这个窗口成为焦点窗口（窗口级激活，与切换器切换相同；进程级激活只带出该进程上次的焦点窗口）。
+    pub fn focus(h: Host) -> bool {
+        let item = tabtile_core::switcher::ItemId::Window(h.key);
+        on_main(move |_| tabtile_platform::activate(&item)).is_ok()
+            && harness::wait_until(Duration::from_secs(2), || front_pid() == Some(h.pid))
+    }
+
+    /// 另一个应用的窗口：新开一个计算器实例（系统自带、单窗口、不含用户内容），返回它的窗口与结束它的清理函数。
+    /// 只认启动后新出现的唯一计算器进程，测试前已经开着的计算器不受影响。
+    pub fn launch_other() -> Option<(Host, super::Cleanup)> {
+        const CALCULATOR: &str = "com.apple.calculator";
+        let before = app_pids(CALCULATOR);
+        let opened = std::process::Command::new("/usr/bin/open")
+            .args(["-n", "-a", "Calculator"])
+            .status()
+            .is_ok_and(|s| s.success());
+        if !opened {
+            crate::out!("diag: 启动计算器失败");
+            return None;
+        }
+        let mut new = Vec::new();
+        harness::wait_until(Duration::from_secs(5), || {
+            new = app_pids(CALCULATOR)
+                .into_iter()
+                .filter(|p| !before.contains(p))
+                .collect();
+            !new.is_empty()
+        });
+        let [pid] = new[..] else {
+            crate::out!("diag: 新的计算器进程 {new:?}，不作为测试窗口");
+            return None;
+        };
+        let mut key = None;
+        harness::wait_until(Duration::from_secs(5), || {
+            key = on_main(|_| tabtile_platform::snapshot())
+                .windows
+                .iter()
+                .find(|w| w.pid == pid as u32)
+                .map(|w| w.key);
+            key.is_some()
+        });
+        let Some(key) = key else {
+            mac_switcher::signal(pid, "KILL");
+            return None;
+        };
+        let cleanup: super::Cleanup = Box::new(move || {
+            mac_switcher::signal(pid, "KILL");
+            Ok(())
+        });
+        Some((
+            Host {
+                pid: pid as u32,
+                key,
+            },
+            cleanup,
+        ))
+    }
+
     /// 由切换器日志里的 `Window(号)` 找到它所属的进程号。
     pub fn pid_of(id: &str) -> Option<u32> {
         let key: u64 = id
@@ -2292,6 +2719,7 @@ pub(crate) mod plat {
             K::Escape => 0x35,
             K::Left => 0x7B,
             K::Grave => 0x32,
+            K::M => 0x2E,
         };
         let flags = FLAGS.load(Ordering::SeqCst);
         mac_switcher::key(code, true, flags, false);

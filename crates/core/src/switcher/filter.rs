@@ -5,6 +5,7 @@ use std::cmp::Reverse;
 use super::model::{Badge, Item, ItemId, Snapshot, WindowRecord};
 use super::recency::Recency;
 use super::{AppScope, DesktopScope, Order, Placement, ScreenScope, SwitcherSet, app_matches};
+use crate::repeat::WindowKey;
 
 /// 打开切换器时冻结的上下文。
 #[derive(Clone, Copy, Debug)]
@@ -17,7 +18,8 @@ pub struct ListContext<'a> {
     pub hidden_apps: &'a [String],
 }
 
-/// 按这套设置的应用、屏幕与桌面范围过滤，按最小化、隐藏、全屏的放置规则分到正常组或末尾组，再排序并标角标。
+/// 按这套设置的应用、屏幕与桌面范围过滤，按最小化、隐藏、全屏的放置规则分到正常组或末尾组，再排序并标角标；
+/// 开启合并且应用范围不是“当前应用”时，最后把同一应用的窗口合并为一项（见 `merge_apps`）。
 pub fn build_list(
     snap: &Snapshot,
     set: &SwitcherSet,
@@ -67,6 +69,9 @@ pub fn build_list(
             size: Some(w.size),
             capturable: !w.minimized && !w.app_hidden,
             other_desktop: w.on_current_desktop == Some(false),
+            windows: 1,
+            by_app: false,
+            raise_also: Vec::new(),
         };
         match placement {
             Placement::Show => normal.push(item),
@@ -92,6 +97,9 @@ pub fn build_list(
             size: None,
             capturable: false,
             other_desktop: false,
+            windows: 0,
+            by_app: false,
+            raise_also: Vec::new(),
         })
         .collect();
     windowless.sort_by_key(|i| Reverse(recency.app_used(&i.app)));
@@ -103,6 +111,70 @@ pub fn build_list(
     } else {
         out.append(&mut end);
         out.append(&mut windowless);
+    }
+    if set.group_by_app && set.apps != AppScope::Current {
+        out = merge_apps(out, snap, recency);
+    }
+    out
+}
+
+/// 把同一应用（标识非空）的窗口项合并为一项，放在该应用第一个窗口项的位置；无窗口应用项与标识为空的窗口项原样保留。
+/// 合并项取代表窗口的内容，代表窗口为最近用过的未最小化窗口（全部最小化时在全部窗口里取，没有记录或相同时取靠前的）；
+/// `raise_also` 为其余未最小化、不确定在其他桌面的窗口，按快照顺序，代表窗口不确定在当前桌面时为空
+/// （切换会去到代表窗口所在的桌面，原桌面的窗口不必提前）。
+fn merge_apps(items: Vec<Item>, snap: &Snapshot, recency: &Recency) -> Vec<Item> {
+    let key = |i: &Item| match i.id {
+        ItemId::Window(k) => k,
+        ItemId::App(_) => unreachable!("只合并窗口项"),
+    };
+    let record = |k: WindowKey| snap.windows.iter().find(|w| w.key == k);
+    let minimized = |i: &Item| record(key(i)).is_some_and(|w| w.minimized);
+    // 每组的第一个成员先占住位置，组收齐后再换成合并项。
+    let mut out = Vec::new();
+    let mut groups: Vec<(usize, Vec<Item>)> = Vec::new();
+    for item in items {
+        if item.windowless || item.app.is_empty() {
+            out.push(item);
+        } else if let Some((_, members)) = groups.iter_mut().find(|(_, m)| m[0].app == item.app) {
+            members.push(item);
+        } else {
+            groups.push((out.len(), vec![item.clone()]));
+            out.push(item);
+        }
+    }
+    for (at, members) in groups {
+        let all_minimized = members.iter().all(minimized);
+        // max_by_key 取最后一个最大值，倒着找才是相同时取靠前的。
+        let rep = members
+            .iter()
+            .filter(|i| all_minimized || !minimized(i))
+            .rev()
+            .max_by_key(|i| recency.window_used(key(i)))
+            .map(key)
+            .expect("组内至少一个窗口");
+        let raise_also = if record(rep).is_some_and(|w| w.on_current_desktop == Some(true)) {
+            snap.windows
+                .iter()
+                .filter(|w| {
+                    w.key != rep
+                        && !w.minimized
+                        && w.on_current_desktop != Some(false)
+                        && members.iter().any(|i| key(i) == w.key)
+                })
+                .map(|w| w.key)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let windows = members.len();
+        let mut item = members
+            .into_iter()
+            .find(|i| key(i) == rep)
+            .expect("代表窗口在组内");
+        item.windows = windows;
+        item.by_app = true;
+        item.raise_also = raise_also;
+        out[at] = item;
     }
     out
 }
@@ -407,5 +479,210 @@ mod tests {
         let items = build_list(&snap(), &set_with("alt+tab"), &c, &Recency::new());
         assert!(!ids(&items).contains(&ItemId::Window(B)));
         assert_eq!(items.len(), 7);
+    }
+
+    fn grouped() -> SwitcherSet {
+        let mut s = set_with("cmd+tab");
+        s.group_by_app = true;
+        s
+    }
+
+    fn of_app<'a>(items: &'a [Item], app: &str) -> Vec<&'a Item> {
+        items.iter().filter(|i| i.app == app).collect()
+    }
+
+    #[test]
+    fn group_merges_windows_of_same_app() {
+        let items = build_list(&snap(), &grouped(), &ctx(Some("a")), &Recency::default());
+        let a = of_app(&items, "a");
+        assert_eq!(a.len(), 1);
+        assert_eq!(
+            (a[0].id.clone(), a[0].windows, a[0].by_app),
+            (ItemId::Window(A1), 2, true)
+        );
+        assert_eq!(a[0].raise_also, vec![A2]);
+        assert!(
+            items
+                .iter()
+                .filter(|i| i.app != "a" && !i.windowless)
+                .all(|i| i.windows == 1 && i.by_app && i.raise_also.is_empty())
+        );
+        assert!(
+            items
+                .iter()
+                .filter(|i| i.windowless)
+                .all(|i| i.windows == 0 && !i.by_app)
+        );
+    }
+
+    #[test]
+    fn group_off_or_current_app_scope_keeps_every_window() {
+        let plain = build_list(
+            &snap(),
+            &set_with("cmd+tab"),
+            &ctx(Some("a")),
+            &Recency::default(),
+        );
+        assert_eq!(of_app(&plain, "a").len(), 2);
+        assert!(plain.iter().all(|i| !i.by_app && i.raise_also.is_empty()));
+        let mut cur = grouped();
+        cur.apps = AppScope::Current;
+        let items = build_list(&snap(), &cur, &ctx(Some("a")), &Recency::default());
+        assert_eq!(of_app(&items, "a").len(), 2);
+    }
+
+    #[test]
+    fn group_others_scope_excludes_frontmost_and_merges_the_rest() {
+        let mut s = snap();
+        s.windows.push(win(40, "com.b", 11));
+        let mut others = grouped();
+        others.apps = AppScope::Others;
+        let items = build_list(&s, &others, &ctx(Some("a")), &Recency::default());
+        assert!(of_app(&items, "a").is_empty());
+        let b = of_app(&items, "com.b");
+        assert_eq!((b.len(), b[0].windows), (1, 2));
+    }
+
+    #[test]
+    fn group_representative_is_most_recent_and_sits_at_first_member() {
+        // 名称排序：A1 标题 "aa" 排在 A2 "zz" 前；最近用过的是 A2。
+        let mut s = snap();
+        s.windows[0].title = "aa".into();
+        s.windows[1].title = "zz".into();
+        let mut r = Recency::default();
+        r.observe(&s);
+        r.touch_window(A1);
+        r.touch_window(A2);
+        let mut by_name = grouped();
+        by_name.order = Order::Name;
+        let plain = {
+            let mut p = by_name.clone();
+            p.group_by_app = false;
+            build_list(&s, &p, &ctx(Some("a")), &r)
+        };
+        let first_a = plain.iter().position(|i| i.app == "a").unwrap();
+        let items = build_list(&s, &by_name, &ctx(Some("a")), &r);
+        let at = items.iter().position(|i| i.app == "a").unwrap();
+        assert_eq!(at, first_a);
+        assert_eq!(
+            (items[at].id.clone(), items[at].title.as_str()),
+            (ItemId::Window(A2), "zz")
+        );
+        assert_eq!(items[at].raise_also, vec![A1]);
+    }
+
+    #[test]
+    fn group_position_with_other_app_between_members() {
+        // 创建顺序：A2 最新、B 次之、A1 最旧，列表为 A2、B、A1；最近用过的是 A1。合并项在 A2 的位置，由 A1 代表，B 紧随其后。
+        // `touch_window` 第一次见到窗口时同时记首见序号（不用 `observe`：它会删掉快照里没有的窗口）。
+        let s = snap();
+        let mut r = Recency::default();
+        for k in [A1, B, A2, A1] {
+            r.touch_window(k);
+        }
+        let mut created = grouped();
+        created.order = Order::Created;
+        let items = build_list(&s, &created, &ctx(Some("a")), &r);
+        assert_eq!(
+            (items[0].id.clone(), items[0].windows),
+            (ItemId::Window(A1), 2)
+        );
+        assert_eq!(items[1].id, ItemId::Window(B));
+        assert_eq!(items[0].raise_also, vec![A2]);
+    }
+
+    #[test]
+    fn group_raise_skips_minimized_and_other_desktop_in_snapshot_order() {
+        // 应用 a（快照顺序）：A1 最小化、A2、30 在其他桌面、31、32、33 桌面归属未知；先用过 31、再用过 32。
+        // 列表按最近使用为 32、31、其余；`raise_also` 必须按快照顺序，而不是列表顺序。
+        let mut s = snap();
+        s.windows[0].minimized = true;
+        let mut a3 = win(30, "a", 10);
+        a3.on_current_desktop = Some(false);
+        let mut a6 = win(33, "a", 10);
+        a6.on_current_desktop = None;
+        s.windows
+            .extend([a3, win(31, "a", 10), win(32, "a", 10), a6]);
+        let mut r = Recency::default();
+        r.observe(&s);
+        r.touch_window(31);
+        r.touch_window(32);
+        let items = build_list(&s, &grouped(), &ctx(Some("a")), &r);
+        let a = of_app(&items, "a");
+        assert_eq!((a[0].id.clone(), a[0].windows), (ItemId::Window(32), 6));
+        assert_eq!(a[0].raise_also, vec![A2, 31, 33]);
+    }
+
+    #[test]
+    fn group_all_minimized_uses_most_recent_and_raises_none() {
+        let mut s = snap();
+        s.windows[0].minimized = true;
+        s.windows[1].minimized = true;
+        let mut r = Recency::default();
+        r.observe(&s);
+        r.touch_window(A2);
+        let items = build_list(&s, &grouped(), &ctx(Some("a")), &r);
+        let a = of_app(&items, "a");
+        assert_eq!(
+            (a[0].id.clone(), a[0].windows, a[0].raise_also.len()),
+            (ItemId::Window(A2), 2, 0)
+        );
+    }
+
+    #[test]
+    fn group_ignores_hidden_and_merges_end_windows_at_first_position() {
+        // 最小化“不显示”：A1 不计入。最小化“排在末尾”：A1 在末尾组，合并项留在 A2 的正常组位置，排在 B 之前。
+        let mut s = snap();
+        s.windows[0].minimized = true;
+        let mut hide = grouped();
+        hide.minimized = Placement::Hide;
+        let items = build_list(&s, &hide, &ctx(Some("a")), &Recency::default());
+        let a = of_app(&items, "a");
+        assert_eq!((a[0].id.clone(), a[0].windows), (ItemId::Window(A2), 1));
+        let mut end = grouped();
+        end.minimized = Placement::End;
+        let items = build_list(&s, &end, &ctx(Some("a")), &Recency::default());
+        assert_eq!(of_app(&items, "a").len(), 1);
+        let at = items.iter().position(|i| i.app == "a").unwrap();
+        assert_eq!(
+            (items[at].id.clone(), items[at].windows),
+            (ItemId::Window(A2), 2)
+        );
+        assert!(
+            at < items
+                .iter()
+                .position(|i| i.id == ItemId::Window(B))
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn group_representative_off_current_desktop_raises_none() {
+        // 最近用过的 A2 在其他桌面或归属未知：由它代表（切换会去它所在的桌面），不提前 A1。
+        for desk in [Some(false), None] {
+            let mut s = snap();
+            s.windows[1].on_current_desktop = desk;
+            let mut r = Recency::default();
+            r.observe(&s);
+            r.touch_window(A2);
+            let items = build_list(&s, &grouped(), &ctx(Some("a")), &r);
+            let a = of_app(&items, "a");
+            assert_eq!((a[0].id.clone(), a[0].windows), (ItemId::Window(A2), 2));
+            assert!(a[0].raise_also.is_empty(), "{desk:?}");
+        }
+    }
+
+    #[test]
+    fn group_never_merges_empty_app() {
+        let mut s = snap();
+        s.windows.extend([win(50, "", 20), win(51, "", 21)]);
+        let items = build_list(&s, &grouped(), &ctx(Some("a")), &Recency::default());
+        let empty = of_app(&items, "");
+        assert_eq!(empty.len(), 2);
+        assert!(
+            empty
+                .iter()
+                .all(|i| i.windows == 1 && !i.by_app && i.raise_also.is_empty())
+        );
     }
 }

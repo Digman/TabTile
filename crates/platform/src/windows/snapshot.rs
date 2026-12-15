@@ -183,7 +183,7 @@ pub(crate) fn title_of(hwnd: HWND) -> String {
 }
 
 /// 窗口是否在当前虚拟桌面；虚拟桌面管理器在主线程首次使用时创建（只试一次，不可用时为未知）。
-fn on_current(hwnd: HWND) -> Option<bool> {
+pub(super) fn on_current(hwnd: HWND) -> Option<bool> {
     VDM.with_borrow_mut(|slot| {
         if !VDM_TRIED.replace(true) {
             // SAFETY: 主线程初始化 COM（单线程套间）后创建系统提供的 VirtualDesktopManager；初始化成功时记下，退出时配对反初始化。
