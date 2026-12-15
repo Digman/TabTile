@@ -305,6 +305,23 @@ pub(crate) trait AxSource {
     fn read(&self, e: &Self::Elem, deadline: Instant) -> Result<WinAttrs, AxError>;
 }
 
+/// 在进程 `pid` 的公开 `AXWindows` 里找窗口号在 `wids` 中的元素：只读一次公开列表，不做远程令牌扫描（其他桌面的
+/// 窗口本来读不了标签）；不在列表里或过了 `deadline` 的不返回。
+pub(crate) fn find_public<S: AxSource>(
+    src: &S,
+    pid: i32,
+    wids: &[u32],
+    deadline: Instant,
+) -> Vec<(u32, S::Elem)> {
+    let wanted: HashSet<u32> = wids.iter().copied().collect();
+    scan_pid(src, pid, wids, &wanted, &[], deadline)
+        .found
+        .into_iter()
+        .filter(|f| wanted.contains(&f.wid))
+        .map(|f| (f.wid, f.elem))
+        .collect()
+}
+
 /// 扫描一个进程：先读公开 `AXWindows`。`cg_ids` 中没找到的窗口里，属于 `local_ids`（在某块屏幕正显示的桌面上）的
 /// 记为 absent，不再查找；其余的先直接读缓存里已有的元素（`known`），仍没找到的再逐个令牌扫描远程元素。
 /// 不在公开 `AXWindows` 里找到的窗口记为在其他桌面。
@@ -506,6 +523,35 @@ mod tests {
                 "读取 {e} 之前没有设超时：{log:?}"
             );
         }
+    }
+
+    #[test]
+    fn find_public_only_searches_public_windows() {
+        let fake = Fake {
+            public: vec![(1, 11), (2, 12)],
+            remote: HashMap::from([(5, 13)]),
+            ..Default::default()
+        };
+        let deadline = Instant::now() + Duration::from_secs(1);
+        // 13 只能经远程令牌找到，不在公开列表里；一次调用只读一次应用的公开窗口列表。
+        assert_eq!(
+            find_public(&fake, 7, &[11, 12, 13], deadline),
+            vec![(11, 1), (12, 2)]
+        );
+        assert_eq!(
+            fake.log
+                .borrow()
+                .iter()
+                .filter(|(k, e, _)| *k == "read" && *e == 0)
+                .count(),
+            1
+        );
+        assert!(
+            fake.log.borrow().iter().all(|(k, _, _)| *k != "remote"),
+            "不应做远程令牌扫描：{:?}",
+            fake.log.borrow()
+        );
+        assert_timeout_before_reads(&fake);
     }
 
     #[test]

@@ -537,6 +537,15 @@ pub(crate) fn cached_element(wid: u32) -> Option<(SendElem, Option<bool>)> {
     CACHE.with_borrow(|c| c.get(wid).map(|e| (e.elem.clone(), e.on_current_desktop)))
 }
 
+/// 窗口 `wids` 在进程 `pid` 公开窗口列表里的元素（一次读取），不读写缓存（缓存未命中时由后台线程查找）；可在任意线程调用。
+pub(crate) fn find_public_windows(
+    pid: i32,
+    wids: &[u32],
+    deadline: Instant,
+) -> Vec<(u32, SendElem)> {
+    super::wininfo::find_public(&RealAx, pid, wids, deadline)
+}
+
 /// 窗口的 AX 元素与桌面归属；缓存未命中时先阻塞补扫一次该进程。
 pub(crate) fn window_element(wid: u32, pid: i32) -> Option<(SendElem, Option<bool>)> {
     cached_element(wid).or_else(|| {

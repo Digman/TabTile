@@ -5,7 +5,7 @@
 //! 元素动手。异步版在主线程取窗口元素、后台线程执行、经主队列投递结果；`tabs_begin` 与 `*_blocking` 只供测试驱动
 //! 在主线程调用。日志只写窗口号、身份、结果与耗时。
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::ptr::NonNull;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -523,9 +523,66 @@ fn switch_with(
     switched(&after, tab.id)
 }
 
-/// 主线程：窗口 `window` 在缓存里的元素（只查缓存，不补扫）。
-fn cached(window: WindowKey) -> Option<Located> {
-    u32::try_from(window).ok().and_then(windows::cached_element)
+/// 主线程取的窗口元素来源：缓存命中时为元素与桌面归属；未命中（例如上次打开切换器之后新开的窗口，补扫还没完成）
+/// 时为进程号与窗口号，由后台线程在该进程的公开窗口列表里查找；窗口已不在窗口列表里时为 `Missing`。
+enum Win {
+    Cached(Located),
+    Lookup(i32, u32),
+    Missing,
+}
+
+/// 后台线程：把各窗口的来源换成元素与桌面归属。需要查找的按进程合并，每个进程只读一次公开窗口列表，合计在
+/// `CALL_TIMEOUT` 内完成，找到即在当前桌面；有查找时记一行耗时。
+fn resolve(jobs: Vec<(WindowKey, Win)>) -> Vec<(WindowKey, Option<Located>)> {
+    let start = Instant::now();
+    let deadline = start + CALL_TIMEOUT;
+    let mut wanted: HashMap<i32, Vec<u32>> = HashMap::new();
+    for (_, win) in &jobs {
+        if let Win::Lookup(pid, wid) = win {
+            wanted.entry(*pid).or_default().push(*wid);
+        }
+    }
+    let count: usize = wanted.values().map(Vec::len).sum();
+    let found: HashMap<u32, SendElem> = wanted
+        .into_iter()
+        .flat_map(|(pid, wids)| windows::find_public_windows(pid, &wids, deadline))
+        .collect();
+    if count > 0 {
+        log::info!(
+            "tabs: lookup windows={count} found={} {} ms",
+            found.len(),
+            start.elapsed().as_millis()
+        );
+    }
+    jobs.into_iter()
+        .map(|(w, win)| {
+            let located = match win {
+                Win::Cached(l) => Some(l),
+                Win::Lookup(_, wid) => found.get(&wid).map(|e| (e.clone(), Some(true))),
+                Win::Missing => None,
+            };
+            (w, located)
+        })
+        .collect()
+}
+
+/// 后台线程：单个窗口的元素（见 `resolve`）。
+fn resolve_one(window: WindowKey, win: Win) -> Option<SendElem> {
+    resolve(vec![(window, win)])
+        .pop()
+        .and_then(|(_, l)| l)
+        .map(|(e, _)| e)
+}
+
+/// 主线程：窗口 `window` 的元素来源（只查缓存与窗口列表，不做跨进程调用）。
+fn locate(window: WindowKey) -> Win {
+    let Ok(wid) = u32::try_from(window) else {
+        return Win::Missing;
+    };
+    match windows::cached_element(wid) {
+        Some(l) => Win::Cached(l),
+        None => windows::window_pid(wid).map_or(Win::Missing, |pid| Win::Lookup(pid, wid)),
+    }
 }
 
 /// 主线程：窗口 `window` 的元素，缓存里没有时先阻塞补扫该进程。
@@ -534,13 +591,13 @@ fn scanned(window: WindowKey) -> Option<Located> {
     windows::window_pid(wid).and_then(|pid| windows::window_element(wid, pid))
 }
 
-/// 读取浏览器 `browser` 各窗口 `windows` 的标签页：在主线程换表、取缓存里的窗口元素，后台线程读取，结果经
-/// `Event::TabsRead` 异步投递，每次请求恰好一次，`token`（会话号）原样带回。必须在主线程调用。
+/// 读取浏览器 `browser` 各窗口 `windows` 的标签页：在主线程换表、取窗口元素来源（见 `locate`），后台线程补查缺的元素
+/// 后读取，结果经 `Event::TabsRead` 异步投递，每次请求恰好一次，`token`（会话号）原样带回。必须在主线程调用。
 pub fn request_tabs(token: u64, browser: Browser, windows: Vec<WindowKey>) {
     TABLE.lock().unwrap_or_else(|e| e.into_inner()).begin(token);
-    let jobs: Vec<_> = windows.into_iter().map(|w| (w, cached(w))).collect();
+    let jobs: Vec<_> = windows.into_iter().map(|w| (w, locate(w))).collect();
     std::thread::spawn(move || {
-        let reads = read_windows(token, browser, jobs);
+        let reads = read_windows(token, browser, resolve(jobs));
         mainq::run(move || event_loop::dispatch(Event::TabsRead(TabsReadData { token, reads })));
     });
 }
@@ -548,10 +605,10 @@ pub fn request_tabs(token: u64, browser: Browser, windows: Vec<WindowKey>) {
 /// 关闭标签页 `target`：后台线程预检、动手并回读，结果经 `Event::TabClosed` 异步投递，每次请求恰好一次。
 /// 必须在主线程调用。
 pub fn close_tab(token: u64, browser: Browser, target: TabTarget) {
-    let win = cached(target.window).map(|(e, _)| e);
+    let win = locate(target.window);
     std::thread::spawn(move || {
         let start = Instant::now();
-        let result = close_with(token, browser, target, win);
+        let result = close_with(token, browser, target, resolve_one(target.window, win));
         log::info!(
             "tabs: close {}:{} -> {} {} ms",
             target.window,
@@ -572,10 +629,10 @@ pub fn close_tab(token: u64, browser: Browser, target: TabTarget) {
 /// 切换到标签页 `tab`（`select` 为真时先在浏览器里选中它）：后台线程预检、动手并回读，核实成功后投递
 /// `Event::TabSwitched`。必须在主线程调用。
 pub fn switch_tab(token: u64, browser: Browser, tab: TabRef, select: bool) {
-    let win = cached(tab.window).map(|(e, _)| e);
+    let win = locate(tab.window);
     std::thread::spawn(move || {
         let start = Instant::now();
-        let ok = switch_with(token, browser, tab, select, win);
+        let ok = switch_with(token, browser, tab, select, resolve_one(tab.window, win));
         log::info!(
             "tabs: switch {}:{} select={select} ok={ok} {} ms",
             tab.window,
