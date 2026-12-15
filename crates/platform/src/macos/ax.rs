@@ -4,7 +4,7 @@ use std::ffi::c_void;
 use std::ptr::NonNull;
 
 use objc2_application_services::{AXError, AXUIElement, AXValue, AXValueType};
-use objc2_core_foundation::{CFBoolean, CFRetained, CFString, CFType, CGPoint, CGSize};
+use objc2_core_foundation::{CFArray, CFBoolean, CFRetained, CFString, CFType, CGPoint, CGSize};
 
 /// 读取 AX 属性；属性不存在或读取失败时返回 `None`。
 pub fn attr(element: &AXUIElement, name: &str) -> Option<CFRetained<CFType>> {
@@ -129,15 +129,66 @@ pub fn element_at(x: i32, y: i32) -> Option<CFRetained<AXUIElement>> {
 }
 
 /// 坐标 (x, y) 处按鼠标命中规则会收到点击的元素（见 `element_at`）所在的窗口；对窗口的读取设 0.25 秒消息超时。
+/// `hit` 为调用方先在主线程取得的该点窗口编号（`windows::window_number_at`）：命中查询失败时（有的应用没有实现它，
+/// 返回 `kAXErrorNotImplemented`）按这个编号在所属应用里找回同一窗口。
 /// 调用方不要在主线程调用。不是窗口（桌面、菜单栏、程序坞等）时为 `None`。
-pub fn window_at(x: i32, y: i32) -> Option<CFRetained<AXUIElement>> {
-    let hit = element_at(x, y)?;
-    let win = if string_attr(&hit, "AXRole").as_deref() == Some("AXWindow") {
-        hit
-    } else {
-        element_attr(&hit, "AXWindow")?
+pub fn window_at(x: i32, y: i32, hit: Option<u32>) -> Option<CFRetained<AXUIElement>> {
+    let win = match element_at(x, y) {
+        Some(e) if string_attr(&e, "AXRole").as_deref() == Some("AXWindow") => e,
+        Some(e) => element_attr(&e, "AXWindow")?,
+        None => window_by_id(hit?)?,
     };
     // SAFETY: 只设置这个元素自己的消息超时。
     let _ = unsafe { win.set_messaging_timeout(HIT_TIMEOUT_SECS) };
     Some(win)
+}
+
+/// 编号为 `wid` 的普通层窗口对应的 AX 窗口：在所属应用里先看焦点窗口，编号不同再逐个查 `AXWindows`；
+/// 应用元素设 0.25 秒消息超时。窗口已不在、不是普通层窗口或对不上编号时为 `None`。
+fn window_by_id(wid: u32) -> Option<CFRetained<AXUIElement>> {
+    let pid = super::windows::window_owner(wid)?;
+    // SAFETY: 为任意 pid 创建应用元素是安全的；进程不存在时后续读取失败。
+    let app = unsafe { AXUIElement::new_application(pid) };
+    // SAFETY: 只设置这个元素自己的消息超时。
+    let _ = unsafe { app.set_messaging_timeout(HIT_TIMEOUT_SECS) };
+    let others = || {
+        let Some(list) = attr(&app, "AXWindows").and_then(|v| v.downcast::<CFArray>().ok()) else {
+            return Vec::new();
+        };
+        // SAFETY: AXWindows 的元素都是 AXUIElement。
+        let list: &CFArray<AXUIElement> = unsafe { list.cast_unchecked() };
+        list.iter().collect()
+    };
+    pick_by_id(wid, element_attr(&app, "AXFocusedWindow"), others, |w| {
+        super::private::window_id(w)
+    })
+}
+
+/// 在焦点窗口 `focused` 与其余窗口 `others()` 里找编号为 `wid` 的一个：焦点窗口对上时不再枚举其余窗口。
+fn pick_by_id<T>(
+    wid: u32,
+    focused: Option<T>,
+    others: impl FnOnce() -> Vec<T>,
+    id: impl Fn(&T) -> Option<u32>,
+) -> Option<T> {
+    focused
+        .filter(|w| id(w) == Some(wid))
+        .or_else(|| others().into_iter().find(|w| id(w) == Some(wid)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pick_by_id;
+
+    #[test]
+    fn pick_by_id_prefers_focused_and_enumerates_only_on_mismatch() {
+        let id = |n: &u32| Some(*n);
+        assert_eq!(
+            pick_by_id(7, Some(7), || panic!("焦点窗口对上时不应枚举"), id),
+            Some(7)
+        );
+        assert_eq!(pick_by_id(7, Some(6), || vec![6, 7], id), Some(7));
+        assert_eq!(pick_by_id(7, None, || vec![7], id), Some(7));
+        assert_eq!(pick_by_id(7, Some(6), || vec![6, 8], id), None);
+    }
 }

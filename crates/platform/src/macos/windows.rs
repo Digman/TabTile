@@ -7,11 +7,12 @@ use std::time::{Duration, Instant};
 use block2::RcBlock;
 use objc2::MainThreadMarker;
 use objc2_app_kit::{
-    NSApplicationActivationPolicy, NSRunningApplication, NSWorkspace, NSWorkspaceOpenConfiguration,
+    NSApplicationActivationPolicy, NSRunningApplication, NSScreen, NSWindow, NSWorkspace,
+    NSWorkspaceOpenConfiguration,
 };
 use objc2_application_services::AXUIElement;
 use objc2_core_foundation::{
-    CFArray, CFDictionary, CFNumber, CFRetained, CFString, CFType, CGRect,
+    CFArray, CFDictionary, CFNumber, CFRetained, CFString, CFType, CGPoint, CGRect,
 };
 use objc2_core_graphics::{
     CGRectMakeWithDictionaryRepresentation, CGWindowListCopyWindowInfo, CGWindowListCreate,
@@ -215,8 +216,32 @@ fn sort_by_screen<T>(items: &mut [T], key: impl Fn(&T) -> u64, on_screen: &[u32]
 
 /// 列出所有桌面上 layer 为 0 的窗口（含最小化、其他桌面、全屏）。
 fn cg_windows() -> Vec<CgWindow> {
-    let option = CGWindowListOption::OptionAll | CGWindowListOption::ExcludeDesktopElements;
-    let Some(list) = CGWindowListCopyWindowInfo(option, 0) else {
+    list_windows(CGWindowListOption::OptionAll, 0)
+}
+
+/// 编号为 `wid` 的普通层（layer 0）窗口所属进程；窗口已不在或不是普通层时为 `None`。只查这一个窗口，可在任意线程调用。
+pub(crate) fn window_owner(wid: u32) -> Option<i32> {
+    list_windows(CGWindowListOption::OptionIncludingWindow, wid)
+        .into_iter()
+        .find(|w| w.id == wid)
+        .map(|w| w.pid)
+}
+
+/// 坐标 (x, y)（左上角为原点的全局坐标）处窗口服务器给出的最前窗口编号；不在主线程调用或该处没有窗口时为 `None`。
+/// 供 `ax::window_at` 在应用不支持 AX 命中查询时按编号找回窗口：调用方在主线程先取好，再交给后台线程。
+pub(crate) fn window_number_at(x: i32, y: i32) -> Option<u32> {
+    let mtm = MainThreadMarker::new()?;
+    // AppKit 以主屏左下角为原点、y 向上。
+    let height = NSScreen::screens(mtm).iter().next()?.frame().size.height;
+    let point = CGPoint::new(f64::from(x), height - f64::from(y));
+    let n = NSWindow::windowNumberAtPoint_belowWindowWithWindowNumber(point, 0, mtm);
+    u32::try_from(n).ok().filter(|&n| n != 0)
+}
+
+/// 按 `option`（与 `relative_to`，见 `CGWindowListCopyWindowInfo`）列出 layer 为 0 的窗口，不含桌面元素。
+fn list_windows(option: CGWindowListOption, relative_to: u32) -> Vec<CgWindow> {
+    let option = option | CGWindowListOption::ExcludeDesktopElements;
+    let Some(list) = CGWindowListCopyWindowInfo(option, relative_to) else {
         return Vec::new();
     };
     // SAFETY: 该函数返回的数组元素都是 CFDictionary<CFString, CFType>；以下键均为 CoreGraphics 导出的常量。

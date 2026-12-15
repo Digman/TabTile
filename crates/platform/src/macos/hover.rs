@@ -4,8 +4,8 @@
 //! - 计时：按 `Pacer` 给的时刻在主队列延时执行；策略变化时代号加一，之前排下的延时任务到点后直接返回。
 //! - 检查：主线程读修饰键、鼠标键、显示器、切换器与拖动状态，再读一次屏上窗口列表（窗口服务器查询，不经过目标应用），
 //!   用来判断有没有菜单打开、取焦点窗口外框。
-//! - 光标下的窗口：在临时线程里按鼠标命中规则查（`ax::window_at`，会跳过不接收鼠标的透明遮罩窗口），按切换器的规则
-//!   只认普通应用的标准窗口与对话框。同一时刻只有一个查询；查询中又有检查到点时，结果作废、查询结束后重新检查。
+//! - 光标下的窗口：在临时线程里按鼠标命中规则查（`ax::window_at`，会跳过不接收鼠标的透明遮罩窗口；应用不支持命中查询时
+//!   按主线程先取好的窗口编号找回），按切换器的规则只认普通应用的标准窗口与对话框。同一时刻只有一个查询；查询中又有检查到点时，结果作废、查询结束后重新检查。
 //! - 切换：查询结果回到主线程，按此刻的策略、条件与光标位置复核，晚于 `LOOKUP_TIMEOUT` 的放弃；通过后在临时线程里对
 //!   目标窗口做 `AXRaise`、给应用设 `AXFrontmost`，消息超时 0.25 秒。目标应用无响应时只占住后台线程，主线程不等待。
 //! - 用户用其他方式切换了窗口（焦点或前台应用变化）时，作废待做的检查。
@@ -93,6 +93,8 @@ enum Job {
     Lookup {
         x: i32,
         y: i32,
+        /// 主线程取得的光标处窗口编号（`windows::window_number_at`）。
+        hit: Option<u32>,
         own: i32,
         /// 发起时的策略代号、移动版本与作废代号。
         generation: u64,
@@ -307,6 +309,7 @@ fn check() {
     send(Job::Lookup {
         x: f.x,
         y: f.y,
+        hit: windows::window_number_at(f.x, f.y),
         own: std::process::id() as i32,
         generation: GEN.get(),
         version,
@@ -325,6 +328,7 @@ fn send(job: Job) {
                     Job::Lookup {
                         x,
                         y,
+                        hit,
                         own,
                         generation,
                         version,
@@ -332,8 +336,8 @@ fn send(job: Job) {
                     } => {
                         // 期限从真正开始查询时算起：排在前面的切换耗时不算在内。
                         let asked = Instant::now();
-                        let hit = lookup(x, y, own);
-                        mainq::run(move || on_hit(generation, version, epoch, asked, hit));
+                        let found = lookup(x, y, hit, own);
+                        mainq::run(move || on_hit(generation, version, epoch, asked, found));
                     }
                     Job::Raise {
                         hit,
@@ -444,9 +448,9 @@ fn normal_window(regular_app: bool, subrole: Option<&str>) -> bool {
     regular_app && subrole.is_none_or(|s| s == "AXStandardWindow" || s == "AXDialog")
 }
 
-/// 光标处会收到点击的普通窗口（后台线程）；不是普通窗口、属于本进程（`own`）或读不到外框时为 None。
-fn lookup(x: i32, y: i32, own: i32) -> Option<Hit> {
-    let win = ax::window_at(x, y)?;
+/// 光标处会收到点击的普通窗口（后台线程；`hit` 见 `ax::window_at`）；不是普通窗口、属于本进程（`own`）或读不到外框时为 None。
+fn lookup(x: i32, y: i32, hit: Option<u32>, own: i32) -> Option<Hit> {
+    let win = ax::window_at(x, y, hit)?;
     let pid = ax::pid(&win).filter(|&p| p != own)?;
     let regular = NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
         .is_some_and(|a| a.activationPolicy() == NSApplicationActivationPolicy::Regular);

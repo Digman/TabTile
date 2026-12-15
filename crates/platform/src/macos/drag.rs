@@ -32,7 +32,7 @@ use tabtile_core::drag::{
 use tabtile_core::shortcut::Mods;
 
 use super::windows::SendElem;
-use super::{ax, bundle_id, mainq, now_ms, record, session, to_rect};
+use super::{ax, bundle_id, mainq, now_ms, record, session, to_rect, windows};
 use crate::{DragPolicy, Rect};
 
 /// 查光标下窗口的结果最晚多久内有效：目标应用无响应时，晚于此的结果按超时放弃。
@@ -278,8 +278,9 @@ fn request(id: u32, kind: DragKind, x: i32, y: i32) {
         return;
     }
     let asked = Instant::now();
+    let hit = windows::window_number_at(x, y);
     std::thread::spawn(move || {
-        let found = lookup(x, y, kind);
+        let found = lookup(x, y, kind, hit);
         mainq::run(move || on_found(id, kind, (x, y), asked, found));
     });
 }
@@ -390,12 +391,13 @@ fn abort() {
     }
 }
 
-/// 查 (x, y) 处的窗口（在临时线程里调用：目标应用无响应时会一直等到 AX 默认超时，结果由 `on_found` 按超时放弃）。`kind` 为调整大小时才查询能否调整大小。
+/// 查 (x, y) 处的窗口（在临时线程里调用：目标应用无响应时会一直等到 AX 默认超时，结果由 `on_found` 按超时放弃）。`kind` 为调整大小时才查询能否调整大小；
+/// `hit` 为主线程先取好的该点窗口编号（见 `ax::window_at`）。
 ///
 /// # Errors
 /// 不是普通窗口（桌面、菜单栏、程序坞等）时为 `no-window`，属于本进程时为 `own`。
-fn lookup(x: i32, y: i32, kind: DragKind) -> Result<Found, &'static str> {
-    let win = ax::window_at(x, y).ok_or("no-window")?;
+fn lookup(x: i32, y: i32, kind: DragKind, hit: Option<u32>) -> Result<Found, &'static str> {
+    let win = ax::window_at(x, y, hit).ok_or("no-window")?;
     let pid = ax::pid(&win).ok_or("no-window")?;
     if pid == std::process::id() as i32 {
         return Err("own");
