@@ -77,7 +77,7 @@ pub(crate) fn english_overlay_cases(c: &mut Cases) {
     }
 }
 
-/// 合并项的窗口数（英文界面）：走生产浮层建模，三种样式各显示几秒，给宿主留出截图时间。
+/// 合并项的窗口数（英文与中文界面各一轮，中文用例名加 `-zh`）：走生产浮层建模，三种样式各显示几秒，给宿主留出截图时间。
 /// 覆盖一位与两位窗口数、单窗口项不画数字、窗口数与 Minimized / Other Desktop 角标并排、
 /// 超长应用名（缩略图选中卡先省略应用名）与最窄的缩略图卡片；预览一律退回图标。
 pub(crate) fn grouped_overlay_cases(c: &mut Cases) {
@@ -124,23 +124,161 @@ pub(crate) fn grouped_overlay_cases(c: &mut Cases) {
     .collect();
     let n = items.len();
     let session = Session::open(items, false, false, columns(&display, n)).expect("至少一项");
-    for (style, selected) in [
-        (Style::Icons, 2),
-        (Style::Thumbnails, 2),
-        (Style::Thumbnails, 3),
-        (Style::List, 3),
-    ] {
-        let mut model = overlay_model(&session, true, cfg!(windows), &display, style, Lang::En);
-        model.selected = selected;
-        model.layout = style_layout(&model, 0, Some(selected));
-        let name = format!("grouped-{style:?}-{selected}").to_lowercase();
-        let shown = harness::on_main(move |ctl| ctl.show_overlay(&model, &vec![None; n]).is_some());
-        c.check(&name, shown, "language=en");
-        if shown {
-            out!("overlay: capture-{name}");
-            std::thread::sleep(Duration::from_secs(4));
+    for (lang, suffix) in [(Lang::En, ""), (Lang::Zh, "-zh")] {
+        for (style, selected) in [
+            (Style::Icons, 2),
+            (Style::Thumbnails, 2),
+            (Style::Thumbnails, 3),
+            (Style::List, 3),
+        ] {
+            let mut model = overlay_model(&session, true, cfg!(windows), &display, style, lang);
+            model.selected = selected;
+            model.layout = style_layout(&model, 0, Some(selected));
+            let name = format!("grouped-{style:?}-{selected}{suffix}").to_lowercase();
+            let shown =
+                harness::on_main(move |ctl| ctl.show_overlay(&model, &vec![None; n]).is_some());
+            c.check(&name, shown, format!("language={lang:?}"));
+            if shown {
+                out!("overlay: capture-{name}");
+                std::thread::sleep(Duration::from_secs(4));
+            }
+            harness::on_main(|ctl| ctl.hide_overlay());
         }
-        harness::on_main(|ctl| ctl.hide_overlay());
+    }
+}
+
+/// 角标底板落点（中英文各一）：`icon-status-inside-cell` 图标样式的状态距格子右、下各 18、左边界不越过格子左 18，
+/// 窗口数距右、上各 18；`thumb-narrow-name` 最窄缩略图卡片（外框 184、内宽 160，缩放 1.25）名称剩余宽度不足 28 时
+/// 名称连同间距一起收起，否则名称占满剩余宽度，窗口数完整（状态取 Full Screen：英文剩余宽度落在 0 到 28 之间，
+/// 中文“全屏”剩余宽度大于 28）。坐标在平台坐标（macOS 为点，Windows 为物理像素）里
+/// 相对格子比较，期望值按缩放换算，允许 1 像素加取整误差（Windows 格子原点截断取整，合计 1.5）。
+pub(crate) fn badge_layout_cases(c: &mut Cases) {
+    use tabtile_core::i18n::Lang;
+    use tabtile_core::switcher::{
+        Badge, CARD_HEAD, CARD_MIN_INNER_W, CARD_PAD, Item, ItemId, Session, Style, TILE, columns,
+        overlay_model, style_layout,
+    };
+    const TOL: f64 = 1.5;
+    let Some(display) = harness::on_main(|_| tabtile_platform::displays())
+        .into_iter()
+        .next()
+    else {
+        c.check("badge-layout-display", false, "没有显示器");
+        return;
+    };
+    let item = |app: &str, windows: usize, badge: Badge, size: (i32, i32)| Item {
+        id: ItemId::Window(1),
+        app: app.into(),
+        app_name: app.into(),
+        icon_path: String::new(),
+        title: format!("{app} window"),
+        badge: Some(badge),
+        windowless: false,
+        size: Some(size),
+        capturable: false,
+        other_desktop: badge == Badge::OtherDesktop,
+        windows,
+        by_app: true,
+        raise_also: Vec::new(),
+    };
+    // 显示模型，取第 0 项的格子与角标（平台坐标），随后隐藏。
+    let frames = |model: tabtile_core::switcher::OverlayModel| {
+        harness::on_main(move |ctl| {
+            let shown = ctl.show_overlay(&model, &[None]).is_some();
+            let got = (
+                tabtile_platform::overlay_tile_frame(0),
+                tabtile_platform::overlay_badge_frames(0),
+            );
+            ctl.hide_overlay();
+            shown.then_some(got)
+        })
+    };
+    let near = |got: f64, want: f64| (got - want).abs() <= TOL;
+    for (lang, tag) in [(Lang::Zh, "zh"), (Lang::En, "en")] {
+        let name = format!("icon-status-inside-cell-{tag}");
+        let session = Session::open(
+            vec![item("Files", 3, Badge::OtherDesktop, (800, 600))],
+            false,
+            false,
+            columns(&display, 1),
+        )
+        .expect("至少一项");
+        let model = overlay_model(&session, true, cfg!(windows), &display, Style::Icons, lang);
+        let k = if cfg!(windows) { model.scale } else { 1.0 };
+        match frames(model) {
+            Some((Some(t), b)) if b.len() == 2 => {
+                let (tx, ty) = (f64::from(t.x), f64::from(t.y));
+                let edge = |v: i32, w: i32| f64::from(v + w);
+                let (s, n) = (&b[0], &b[1]);
+                let pass = near(tx + TILE * k - edge(s.x, s.w), 18.0 * k)
+                    && near(ty + TILE * k - edge(s.y, s.h), 18.0 * k)
+                    && f64::from(s.x) >= tx + 18.0 * k - TOL
+                    && near(tx + TILE * k - edge(n.x, n.w), 18.0 * k)
+                    && near(f64::from(n.y) - ty, 18.0 * k);
+                c.check(
+                    &name,
+                    pass,
+                    format!("tile={t:?} status={s:?} count={n:?} k={k}"),
+                );
+            }
+            other => c.check(&name, false, format!("没有画出格子与两个角标 {other:?}")),
+        }
+        let name = format!("thumb-narrow-name-{tag}");
+        let session = Session::open(
+            vec![item(
+                "A Very Long Application Name",
+                12,
+                Badge::Fullscreen,
+                (300, 900),
+            )],
+            false,
+            false,
+            columns(&display, 1),
+        )
+        .expect("至少一项");
+        let mut model = overlay_model(
+            &session,
+            true,
+            cfg!(windows),
+            &display,
+            Style::Thumbnails,
+            lang,
+        );
+        model.scale = 1.25;
+        model.layout = style_layout(&model, 0, Some(0));
+        let card_w = model
+            .layout
+            .as_ref()
+            .and_then(|l| l.items.first().cloned().flatten())
+            .map(|b| b.frame.w);
+        if card_w != Some(CARD_MIN_INNER_W + 2.0 * CARD_PAD) {
+            c.check(&name, false, format!("卡片外框宽 {card_w:?}，不是最窄"));
+            continue;
+        }
+        let k = if cfg!(windows) { model.scale } else { 1.0 };
+        match frames(model) {
+            Some((Some(t), b)) if b.len() == 2 => {
+                // 换算到卡片局部逻辑坐标：整组在卡片内居中，状态右缘即组右缘。
+                let local = |v: i32, o: i32| f64::from(v - o) / k;
+                let (s, n) = (&b[0], &b[1]);
+                let status_right = local(s.x + s.w, t.x);
+                let (bw, cw) = (f64::from(s.w) / k, f64::from(n.w) / k);
+                let gx = (CARD_MIN_INNER_W + 2.0 * CARD_PAD) - status_right;
+                let name_part = local(n.x, t.x) - 6.0 - gx - CARD_HEAD;
+                let room = CARD_MIN_INNER_W - CARD_HEAD - (6.0 + cw) - (6.0 + bw) - 8.0;
+                let want = if room < 28.0 { 0.0 } else { 8.0 + room };
+                let tol = TOL / k;
+                let pass = (name_part - want).abs() <= 2.0 * tol && cw >= 22.0 - tol;
+                c.check(
+                    &name,
+                    pass,
+                    format!(
+                        "name_part={name_part:.1} want={want:.1} room={room:.1} count_w={cw:.1} status_w={bw:.1}"
+                    ),
+                );
+            }
+            other => c.check(&name, false, format!("没有画出卡片与两个角标 {other:?}")),
+        }
     }
 }
 

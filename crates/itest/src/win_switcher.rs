@@ -2041,6 +2041,7 @@ pub fn overlay_smoke() -> bool {
         // 采集画面安排在原有输入与延时用例之后。
         crate::switcher::english_overlay_cases(&mut c);
         crate::switcher::grouped_overlay_cases(&mut c);
+        crate::switcher::badge_layout_cases(&mut c);
         out!("overlay: {}", if c.passed() { "ok" } else { "fail" });
         c.passed()
     })

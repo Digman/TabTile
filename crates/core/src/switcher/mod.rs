@@ -17,9 +17,10 @@ pub use layout::{
 };
 pub use model::{AppId, AppRecord, Badge, Item, ItemId, Snapshot, WindowRecord};
 pub use overlay::{
-    GAP, ICON_INSET, MAX_WIDTH_RATIO, NAME_H, OverlayModel, PADDING, RING_INSET, RING_RADIUS,
-    RING_WIDTH, TILE, Tile, badge_text, columns, hint_text, icons_height, icons_row_y, icons_view,
-    overlay_display, overlay_model,
+    BADGE_H, BADGE_PAD, BADGE_RADIUS, COUNT_MIN_W, GAP, ICON_BADGE_INSET, ICON_BADGE_MAX_W,
+    ICON_INSET, MAX_WIDTH_RATIO, NAME_H, NAME_MIN_W, OverlayModel, PADDING, RING_INSET,
+    RING_RADIUS, RING_WIDTH, TILE, Tile, badge_text, columns, hint_text, icons_height, icons_row_y,
+    icons_view, overlay_display, overlay_model, pill_width,
 };
 pub use recency::{MAX_APPS, MAX_WINDOWS, Recency};
 pub use session::{ActionKey, Input, NavKey, Output, QUIT_CONFIRM_MS, Session, session_key};

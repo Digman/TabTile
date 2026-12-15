@@ -26,6 +26,8 @@ pub struct OverlayTheme {
     pub fg: Rgba,
     /// 次文字（应用名、按键提示）。
     pub fg2: Rgba,
+    /// 角标（窗口数与状态）底板，上面是白字。
+    pub badge: Rgba,
 }
 
 /// `0xRRGGBB` 加透明度。
@@ -50,6 +52,7 @@ pub fn overlay_theme(dark: bool) -> OverlayTheme {
             ring_fill: rgb(0x85B8FF, 0.12),
             fg: rgb(0xF4F6F8, 1.0),
             fg2: rgb(0xC2C9D1, 1.0),
+            badge: rgb(0x4A5059, 1.0),
         }
     } else {
         OverlayTheme {
@@ -60,6 +63,7 @@ pub fn overlay_theme(dark: bool) -> OverlayTheme {
             ring_fill: rgb(0x1763BF, 0.08),
             fg: rgb(0x20252C, 1.0),
             fg2: rgb(0x48515D, 1.0),
+            badge: rgb(0x333338, 0.9),
         }
     }
 }
@@ -78,6 +82,12 @@ mod tests {
             b: c(0),
             a,
         }
+    }
+
+    #[test]
+    fn badge_colors_match_spec() {
+        assert_eq!(overlay_theme(false).badge, hex(0x333338, 0.9));
+        assert_eq!(overlay_theme(true).badge, hex(0x4A5059, 1.0));
     }
 
     #[test]

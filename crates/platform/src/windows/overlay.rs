@@ -10,9 +10,10 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use tabtile_core::switcher::{
-    CARD_HEAD, CARD_HEAD_GAP, CARD_PAD, FOOTER_GAP, GAP, ICON_INSET, LINE_H, LIST_ICON, NAME_H,
-    OverlayTheme, PADDING, PanelLayout, RING_INSET, RING_RADIUS, RING_WIDTH, ROW_H, Rgba, Style,
-    TILE, TITLE_H, icons_height, icons_row_y, icons_view, overlay_theme,
+    BADGE_H, BADGE_RADIUS, CARD_HEAD, CARD_HEAD_GAP, CARD_PAD, FOOTER_GAP, GAP, ICON_BADGE_INSET,
+    ICON_BADGE_MAX_W, ICON_INSET, LINE_H, LIST_ICON, NAME_H, NAME_MIN_W, OverlayTheme, PADDING,
+    PanelLayout, RING_INSET, RING_RADIUS, RING_WIDTH, ROW_H, Rgba, Style, TILE, TITLE_H,
+    icons_height, icons_row_y, icons_view, overlay_theme, pill_width,
 };
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{
@@ -116,6 +117,29 @@ struct PreviewSession {
 thread_local! {
     static OVERLAY: RefCell<Option<Overlay>> = const { RefCell::new(None) };
     static PREVIEWS: RefCell<Option<PreviewSession>> = const { RefCell::new(None) };
+    /// 最近一帧各项画出的角标底板相对面板左上角的位置（物理像素），先状态后窗口数（诊断）。
+    /// 绘制函数拿不到 `Overlay`，在画每个底板时记到这里。
+    static BADGES: RefCell<Vec<Vec<Rect>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// 记下第 `i` 项画出的一个角标底板（诊断用）：`status` 为真时排到该项最前，保持“先状态后窗口数”。
+fn note_badge(i: usize, r: &D2D_RECT_F, status: bool) {
+    let rect = Rect {
+        x: r.left.round() as i32,
+        y: r.top.round() as i32,
+        w: (r.right - r.left).round() as i32,
+        h: (r.bottom - r.top).round() as i32,
+    };
+    BADGES.with_borrow_mut(|all| {
+        if all.len() <= i {
+            all.resize(i + 1, Vec::new());
+        }
+        if status {
+            all[i].insert(0, rect);
+        } else {
+            all[i].push(rect);
+        }
+    });
 }
 
 /// 开始缩略图会话 `session`：记下会话号，之后每批新进入可视区的项写一行 previews 报告。必须在主线程调用。
@@ -352,13 +376,14 @@ fn theme() -> OverlayTheme {
             GetSysColor(COLOR_WINDOW),
             GetSysColor(COLOR_WINDOWTEXT),
             GetSysColor(COLOR_HIGHLIGHT),
+            overlay_theme(dark()).badge,
         )
     }
 }
 
-/// 高对比度配色：参数为 `GetSysColor` 的 COLORREF（`0x00BBGGRR`）。面板为纯窗口色、无渐变，
-/// 文字与外轮廓为窗口文字色，选中环为高亮色且不填充。
-fn theme_from_sys(window: u32, text: u32, highlight: u32) -> OverlayTheme {
+/// 高对比度配色：前三个参数为 `GetSysColor` 的 COLORREF（`0x00BBGGRR`）。面板为纯窗口色、无渐变，
+/// 文字与外轮廓为窗口文字色，选中环为高亮色且不填充；角标底板沿用普通外观的 `badge`（其上为白字）。
+fn theme_from_sys(window: u32, text: u32, highlight: u32, badge: Rgba) -> OverlayTheme {
     let c = |v: u32| Rgba {
         r: f64::from(v & 0xFF) / 255.0,
         g: f64::from((v >> 8) & 0xFF) / 255.0,
@@ -374,6 +399,7 @@ fn theme_from_sys(window: u32, text: u32, highlight: u32) -> OverlayTheme {
         ring_fill: Rgba { a: 0.0, ..h },
         fg: t,
         fg2: t,
+        badge,
     }
 }
 
@@ -530,31 +556,39 @@ fn draw_icon(
     Ok(())
 }
 
-/// 状态角标的宽度（物理像素）：按字数。
-fn badge_width(text: &str, s: f32) -> f32 {
-    (text.chars().count() as f32 * 12.0 + 12.0) * s
+/// 角标底板的宽度（物理像素）：按 `format` 实测字宽（`text_width` 为物理像素，先除以缩放 `s`）算 `pill_width`，
+/// 再乘回缩放；`digits` 为窗口数。
+fn badge_width(
+    dwrite: &IDWriteFactory,
+    text: &str,
+    format: &IDWriteTextFormat,
+    s: f32,
+    digits: bool,
+) -> f32 {
+    pill_width(f64::from(text_width(dwrite, text, format) / s), digits) as f32 * s
 }
 
-/// 画状态角标（也用于窗口数）：深色圆角底上的白字，`r` 为角标外框，放不下时文字末尾省略。必须在 BeginDraw 与 EndDraw 之间调用。
+/// 画状态角标（也用于窗口数）：主题 `badge` 色圆角底上的白字，`r` 为角标外框，放不下时文字末尾省略。必须在 BeginDraw 与 EndDraw 之间调用。
 fn draw_badge(
     t: &ID2D1DCRenderTarget,
     text: &str,
     r: D2D_RECT_F,
-    s: f32,
+    p: Paint,
     format: &IDWriteTextFormat,
     alpha: f32,
 ) -> windows::core::Result<()> {
     let label = D2D1_ROUNDED_RECT {
         rect: r,
-        radiusX: 6.0 * s,
-        radiusY: 6.0 * s,
+        radiusX: BADGE_RADIUS as f32 * p.s,
+        radiusY: BADGE_RADIUS as f32 * p.s,
+    };
+    let bg = D2D1_COLOR_F {
+        a: p.badge.a * alpha,
+        ..p.badge
     };
     // SAFETY: 调用方保证处于 BeginDraw 与 EndDraw 之间；参数均有效。
     unsafe {
-        t.FillRoundedRectangle(
-            &label,
-            &t.CreateSolidColorBrush(&color(0.2, 0.2, 0.22, 0.88 * alpha), None)?,
-        );
+        t.FillRoundedRectangle(&label, &t.CreateSolidColorBrush(&bg, None)?);
         draw_text(
             t,
             text,
@@ -576,6 +610,8 @@ struct Paint {
     ring: D2D1_COLOR_F,
     /// 选中行或卡的填充。
     ring_fill: D2D1_COLOR_F,
+    /// 角标底板。
+    badge: D2D1_COLOR_F,
 }
 
 /// 标题列表样式（必须在 BeginDraw 与 EndDraw 之间调用）：行的位置取排布（逻辑单位乘 `s`）；行内左侧小图标，
@@ -630,16 +666,16 @@ fn draw_list(
             let mut right = edge;
             let count = (tile.windows >= 2).then(|| tile.windows.to_string());
             if let Some(f) = &badge_fmt {
-                for text in tile.badge.into_iter().chain(count.as_deref()) {
-                    let bw = badge_width(text, s);
-                    draw_badge(
-                        t,
-                        text,
-                        rect_f(edge - bw, y + (h - 18.0 * s) / 2.0, bw, 18.0 * s),
-                        s,
-                        f,
-                        alpha,
-                    )?;
+                let pills = tile
+                    .badge
+                    .map(|b| (b, false))
+                    .into_iter()
+                    .chain(count.as_deref().map(|c| (c, true)));
+                for (text, digits) in pills {
+                    let (bw, bh) = (badge_width(dwrite, text, f, s, digits), BADGE_H as f32 * s);
+                    let r = rect_f(edge - bw, y + (h - bh) / 2.0, bw, bh);
+                    note_badge(i, &r, false);
+                    draw_badge(t, text, r, p, f, alpha)?;
                     edge -= bw + 6.0 * s;
                     right = edge - 2.0 * s;
                 }
@@ -817,27 +853,27 @@ fn draw_thumbs(
             );
             // 预览下方一行：整组按自身宽度在卡片内居中；应用名放不下时末尾省略，图标与角标留在行内。
             let line_y = py + ph + CARD_HEAD_GAP as f32 * s;
-            // 窗口数排在应用名之后、状态角标之前（间隔 6）。带窗口数的卡片按实际字宽排两个底板（左右各留 6），
-            // 一行放不下时先省略应用名，再把状态文字截断到剩余宽度；窗口数始终完整。
+            // 窗口数排在应用名之后、状态角标之前（间隔 6），底板按实测字宽。一行放不下时先省略应用名，
+            // 名称剩余宽度不足 NAME_MIN_W 时连同名称间距一起收起，再把状态文字截断到剩余宽度；窗口数始终完整。
             let count = (tile.windows >= 2).then(|| tile.windows.to_string());
-            let pill_w = |text: &str| match (&count, &badge_fmt) {
-                (Some(_), Some(bf)) => text_width(dwrite, text, bf) + 12.0 * s,
-                _ => badge_width(text, s),
+            let pill_w = |text: &str, digits: bool| {
+                badge_fmt
+                    .as_ref()
+                    .map_or(0.0, |bf| badge_width(dwrite, text, bf, s, digits))
             };
             let avail = w - 2.0 * pad;
             if i == model.selected {
                 if let Some(f) = &name_fmt {
-                    let count_w = count.as_deref().map_or(0.0, |c| 6.0 * s + pill_w(c));
+                    let count_w = count.as_deref().map_or(0.0, |c| 6.0 * s + pill_w(c, true));
                     let lead = head + count_w;
-                    let reserve = tile
-                        .badge
-                        .map_or(0.0, |b| (6.0 * s + pill_w(b)).min((avail - lead).max(0.0)));
-                    let room = (avail - lead - reserve - 8.0 * s).max(0.0);
-                    let nw = text_width(dwrite, &tile.app_name, f).min(room);
-                    let name_gap = if nw > 0.0 || count.is_none() {
-                        8.0 * s
+                    let reserve = tile.badge.map_or(0.0, |b| {
+                        (6.0 * s + pill_w(b, false)).min((avail - lead).max(0.0))
+                    });
+                    let room = avail - lead - reserve - 8.0 * s;
+                    let (nw, name_gap) = if room < NAME_MIN_W as f32 * s {
+                        (0.0, 0.0)
                     } else {
-                        0.0
+                        (text_width(dwrite, &tile.app_name, f).min(room), 8.0 * s)
                     };
                     let group = head + name_gap + nw + count_w + reserve;
                     let gx = x + (w - group) / 2.0;
@@ -860,17 +896,19 @@ fn draw_thumbs(
                     if let (Some(c), Some(bf)) = (&count, &badge_fmt) {
                         let cx = gx + head + name_gap + nw + 6.0 * s;
                         let r = rect_f(cx, line_y + 5.0 * s, count_w - 6.0 * s, 18.0 * s);
-                        draw_badge(t, c, r, s, bf, alpha)?;
+                        note_badge(i, &r, false);
+                        draw_badge(t, c, r, p, bf, alpha)?;
                     }
                     if let (Some(badge), Some(bf)) = (tile.badge, &badge_fmt) {
                         let bw = (reserve - 6.0 * s).max(0.0);
                         let r = rect_f(gx + group - bw, line_y + 5.0 * s, bw, 18.0 * s);
-                        draw_badge(t, badge, r, s, bf, alpha)?;
+                        note_badge(i, &r, true);
+                        draw_badge(t, badge, r, p, bf, alpha)?;
                     }
                 }
             } else if let Some(bf) = &badge_fmt {
                 // 未选中卡：窗口数与状态角标并排居中。
-                let cw = count.as_deref().map_or(0.0, pill_w);
+                let cw = count.as_deref().map_or(0.0, |c| pill_w(c, true));
                 let gap = if count.is_some() && tile.badge.is_some() {
                     6.0 * s
                 } else {
@@ -878,21 +916,17 @@ fn draw_thumbs(
                 };
                 let bw = tile
                     .badge
-                    .map_or(0.0, |b| pill_w(b).min((avail - cw - gap).max(0.0)));
+                    .map_or(0.0, |b| pill_w(b, false).min((avail - cw - gap).max(0.0)));
                 let x0 = x + (w - (cw + gap + bw)) / 2.0;
                 if let Some(c) = &count {
-                    draw_badge(
-                        t,
-                        c,
-                        rect_f(x0, line_y + 5.0 * s, cw, 18.0 * s),
-                        s,
-                        bf,
-                        alpha,
-                    )?;
+                    let r = rect_f(x0, line_y + 5.0 * s, cw, 18.0 * s);
+                    note_badge(i, &r, false);
+                    draw_badge(t, c, r, p, bf, alpha)?;
                 }
                 if let Some(badge) = tile.badge {
                     let r = rect_f(x0 + cw + gap, line_y + 5.0 * s, bw, 18.0 * s);
-                    draw_badge(t, badge, r, s, bf, alpha)?;
+                    note_badge(i, &r, true);
+                    draw_badge(t, badge, r, p, bf, alpha)?;
                 }
             }
             let preview = D2D1_ROUNDED_RECT {
@@ -996,6 +1030,7 @@ fn render(
     // 缩略图样式：先同步可见且可截取的项的 DWM 缩略图（目标为预览框，物理像素），失败的项随后画大号图标。
     let mut live = vec![false; model.tiles.len()];
     let mut want: Vec<(usize, HWND, RECT)> = Vec::new();
+    BADGES.with_borrow_mut(Vec::clear);
     o.kinds.clear();
     o.preview_frames.clear();
     match styled {
@@ -1077,6 +1112,7 @@ fn render(
         fg2,
         ring,
         ring_fill,
+        badge: d2d(th.badge),
     };
     // 应用图标样式里选中项下方的应用名：13 号、居中。
     let name_fmt = text_format(&o.dwrite, 13.0 * s, true, DWRITE_FONT_WEIGHT_NORMAL);
@@ -1191,17 +1227,22 @@ fn render(
                     (initial_fmt.as_ref(), fg),
                     alpha,
                 )?;
+                // 状态在格内右下角、窗口数在右上角，与格子边各隔 ICON_BADGE_INSET，落在选中描边的圆角以内；
+                // 状态最宽 ICON_BADGE_MAX_W，超出时文字尾部省略。
+                let (edge, bh) = (ICON_BADGE_INSET as f32 * s, BADGE_H as f32 * s);
                 if let (Some(badge), Some(f)) = (tl.badge, &badge_fmt) {
-                    let w = badge_width(badge, s);
-                    let r = rect_f(x + tile - w - 4.0 * s, y + tile - 22.0 * s, w, 18.0 * s);
-                    draw_badge(t, badge, r, s, f, alpha)?;
+                    let w =
+                        badge_width(&o.dwrite, badge, f, s, false).min(ICON_BADGE_MAX_W as f32 * s);
+                    let r = rect_f(x + tile - w - edge, y + tile - edge - bh, w, bh);
+                    note_badge(i, &r, true);
+                    draw_badge(t, badge, r, palette, f, alpha)?;
                 }
-                // 窗口数在格内右上角，右、上各留 18，落在选中描边的圆角以内。
                 if let (true, Some(f)) = (tl.windows >= 2, &badge_fmt) {
                     let n = tl.windows.to_string();
-                    let w = badge_width(&n, s);
-                    let r = rect_f(x + tile - w - 18.0 * s, y + 18.0 * s, w, 18.0 * s);
-                    draw_badge(t, &n, r, s, f, alpha)?;
+                    let w = badge_width(&o.dwrite, &n, f, s, true);
+                    let r = rect_f(x + tile - w - edge, y + edge, w, bh);
+                    note_badge(i, &r, false);
+                    draw_badge(t, &n, r, palette, f, alpha)?;
                 }
             }
             let footer_y = icons_row_y(rows - 1) + TILE + NAME_H + FOOTER_GAP;
@@ -1341,6 +1382,7 @@ pub(crate) fn hide() {
         o.preview_frames.clear();
         o.kinds.clear();
     });
+    BADGES.with_borrow_mut(Vec::clear);
 }
 
 /// 面板内的鼠标事件：第一次移动发 `Moved`，所在图标格变化时发 `Hover`，左键按下时发 `Click`。`(x, y)` 为窗口内坐标。
@@ -1415,6 +1457,26 @@ pub fn overlay_tile_frame(i: usize) -> Option<Rect> {
     })
 }
 
+/// 测试与诊断用：浮层第 `i` 项当前画出的角标底板在屏幕上的位置（物理像素），先状态后窗口数；
+/// 浮层未显示、该项不可见或没有角标时为空。必须在主线程调用。
+pub fn overlay_badge_frames(i: usize) -> Vec<Rect> {
+    let Some(f) = OVERLAY.with_borrow(|o| o.as_ref().and_then(|o| o.frame)) else {
+        return Vec::new();
+    };
+    BADGES.with_borrow(|all| {
+        all.get(i).map_or_else(Vec::new, |frames| {
+            frames
+                .iter()
+                .map(|r| Rect {
+                    x: f.x + r.x,
+                    y: f.y + r.y,
+                    ..*r
+                })
+                .collect()
+        })
+    })
+}
+
 /// 诊断：第 `i` 项可见且为新样式时当前显示的预览类型；标题列表样式恒为 `Icon`，应用图标样式为 None。必须在主线程调用。
 pub fn overlay_preview_kind(i: usize) -> Option<PreviewKind> {
     OVERLAY.with_borrow(|o| o.as_ref()?.kinds.get(i).copied().flatten())
@@ -1461,7 +1523,13 @@ mod tests {
 
     #[test]
     fn sys_colors_to_theme() {
-        let t = theme_from_sys(0x00FF_FFFF, 0x0000_0000, 0x00D7_7800);
+        let t = theme_from_sys(
+            0x00FF_FFFF,
+            0x0000_0000,
+            0x00D7_7800,
+            overlay_theme(false).badge,
+        );
+        assert_eq!(t.badge, overlay_theme(false).badge);
         let white = Rgba {
             r: 1.0,
             g: 1.0,

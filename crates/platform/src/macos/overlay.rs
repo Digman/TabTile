@@ -30,9 +30,10 @@ use objc2_quartz_core::{
     kCAGravityResizeAspect, kCATruncationEnd,
 };
 use tabtile_core::switcher::{
-    BoxF, CARD_HEAD, CARD_HEAD_GAP, CARD_PAD, FOOTER_GAP, GAP, ICON_INSET, LINE_H, LIST_ICON,
-    NAME_H, OverlayTheme, PADDING, PanelLayout, RING_INSET, RING_RADIUS, RING_WIDTH, ROW_GAP,
-    ROW_H, Rgba, Style, TILE, TITLE_H, icons_height, icons_row_y, icons_view, overlay_theme,
+    BADGE_H, BADGE_RADIUS, BoxF, CARD_HEAD, CARD_HEAD_GAP, CARD_PAD, FOOTER_GAP, GAP,
+    ICON_BADGE_INSET, ICON_BADGE_MAX_W, ICON_INSET, LINE_H, LIST_ICON, NAME_H, NAME_MIN_W,
+    OverlayTheme, PADDING, PanelLayout, RING_INSET, RING_RADIUS, RING_WIDTH, ROW_GAP, ROW_H, Rgba,
+    Style, TILE, TITLE_H, icons_height, icons_row_y, icons_view, overlay_theme, pill_width,
 };
 
 use super::event_loop;
@@ -107,6 +108,8 @@ struct Overlay {
     preview_frames: Vec<Option<CGRect>>,
     /// 各项当前显示的预览类型（诊断）；应用图标样式为空。
     kinds: Vec<Option<PreviewKind>>,
+    /// 各项画出的角标底板在视图里的位置，先状态后窗口数（诊断）；不可见的项为空。
+    badges: Vec<Vec<CGRect>>,
     /// 面板左上角的全局坐标（左上原点）。
     origin: (f64, f64),
     hover: Option<usize>,
@@ -379,22 +382,30 @@ fn icon_layer(
     }
 }
 
-/// 状态角标的宽度：按字数。
-fn badge_width(text: &str) -> f64 {
-    text.chars().count() as f64 * 12.0 + 12.0
+/// 角标底板的宽度（点）：按 11 号字实测字宽算 `pill_width`，`digits` 为窗口数。
+fn badge_width(text: &str, digits: bool, scale: CGFloat) -> f64 {
+    let probe = text_layer(text, 11.0, &rgba(1.0, 1.0, 1.0, 1.0), CGRect::ZERO, scale);
+    pill_width(probe.preferredFrameSize().width, digits)
 }
 
-/// 状态角标（也用于窗口数）：深色圆角底上的 11 号白字，宽 `w`（放不下时文字末尾省略）；`right`、`top` 为角标右上角在父图层里的位置。
-fn badge_layer(text: &str, w: f64, right: f64, top: f64, scale: CGFloat) -> Retained<CATextLayer> {
+/// 状态角标（也用于窗口数）：`bg` 圆角底上的 11 号白字，宽 `w`（放不下时文字末尾省略）；`right`、`top` 为角标右上角在父图层里的位置。
+fn badge_layer(
+    text: &str,
+    w: f64,
+    right: f64,
+    top: f64,
+    bg: &CGColor,
+    scale: CGFloat,
+) -> Retained<CATextLayer> {
     let label = text_layer(
         text,
         11.0,
         &rgba(1.0, 1.0, 1.0, 1.0),
-        CGRect::new(CGPoint::new(right - w, top), CGSize::new(w, 18.0)),
+        CGRect::new(CGPoint::new(right - w, top), CGSize::new(w, BADGE_H)),
         scale,
     );
-    label.setBackgroundColor(Some(&rgba(0.2, 0.2, 0.22, 0.88)));
-    label.setCornerRadius(6.0);
+    label.setBackgroundColor(Some(bg));
+    label.setCornerRadius(BADGE_RADIUS);
     label
 }
 
@@ -403,6 +414,11 @@ fn dim(layer: &CALayer, dimmed: bool) {
     if dimmed {
         layer.setOpacity(0.5);
     }
+}
+
+/// 子图层里的矩形平移到父图层坐标（`dx`、`dy` 为子图层原点在父图层里的位置）。
+fn offset(r: CGRect, dx: f64, dy: f64) -> CGRect {
+    CGRect::new(CGPoint::new(r.origin.x + dx, r.origin.y + dy), r.size)
 }
 
 /// 排布里的矩形转为图层坐标。
@@ -584,6 +600,7 @@ fn create(mtm: MainThreadMarker) -> Overlay {
         slots: Vec::new(),
         preview_frames: Vec::new(),
         kinds: Vec::new(),
+        badges: Vec::new(),
         origin: (0.0, 0.0),
         hover: None,
         moved: false,
@@ -691,11 +708,13 @@ fn layout_list(
     let scale = place(o, model, l.width, (l.height, l.height), mtm);
     let t = overlay_theme(dark(mtm));
     let (fg, fg2, ring, ring_fill) = (cg(t.fg), cg(t.fg2), cg(t.ring), cg(t.ring_fill));
+    let badge_bg = cg(t.badge);
     o.tiles = l
         .items
         .iter()
         .map(|b| b.as_ref().map(|b| cg_rect(b.frame)))
         .collect();
+    o.badges = vec![Vec::new(); l.items.len()];
     let Some(root) = o.view.layer() else { return };
     CATransaction::begin();
     CATransaction::setDisableActions(true);
@@ -727,10 +746,17 @@ fn layout_list(
         let mut right = w - pad;
         let mut text_right = w - pad;
         let count = (tile.windows >= 2).then(|| tile.windows.to_string());
-        for text in tile.badge.into_iter().chain(count.as_deref()) {
-            let label = badge_layer(text, badge_width(text), right, (h - 18.0) / 2.0, scale);
+        let pills = tile
+            .badge
+            .map(|b| (b, false))
+            .into_iter()
+            .chain(count.as_deref().map(|c| (c, true)));
+        for (text, digits) in pills {
+            let bw = badge_width(text, digits, scale);
+            let label = badge_layer(text, bw, right, (h - BADGE_H) / 2.0, &badge_bg, scale);
             right = label.frame().origin.x - 6.0;
             text_right = label.frame().origin.x - 8.0;
+            o.badges[i].push(offset(label.frame(), b.frame.x, b.frame.y));
             dim(&label, tile.dimmed);
             row.addSublayer(&label);
         }
@@ -779,6 +805,7 @@ fn layout_thumbs(
     let scale = place(o, model, l.width, (l.height, l.height), mtm);
     let t = overlay_theme(dark(mtm));
     let (fg, ring, ring_fill) = (cg(t.fg), cg(t.ring), cg(t.ring_fill));
+    let badge_bg = cg(t.badge);
     let n = model.tiles.len();
     o.tiles = l
         .items
@@ -792,6 +819,7 @@ fn layout_thumbs(
         .collect();
     o.slots = (0..n).map(|_| None).collect();
     o.kinds = vec![None; n];
+    o.badges = vec![Vec::new(); n];
     let Some(root) = o.view.layer() else { return };
     CATransaction::begin();
     CATransaction::setDisableActions(true);
@@ -813,34 +841,24 @@ fn layout_thumbs(
         let bm = icons.get(i).and_then(|b| b.as_deref());
         // 预览下方一行（卡片内坐标）：整组按自身宽度在卡片内居中；应用名放不下时末尾省略，图标与角标留在行内。
         let line_y = pv.y - b.frame.y + pv.h + CARD_HEAD_GAP;
-        // 窗口数排在应用名之后、状态角标之前（间隔 6）。带窗口数的卡片按实际字宽排两个底板（左右各留 6），
-        // 一行放不下时先省略应用名，再把状态文字截断到剩余宽度；窗口数始终完整。
+        // 窗口数排在应用名之后、状态角标之前（间隔 6），底板按实测字宽。一行放不下时先省略应用名，
+        // 名称剩余宽度不足 NAME_MIN_W 时连同名称间距一起收起，再把状态文字截断到剩余宽度；窗口数始终完整。
         let count = (tile.windows >= 2).then(|| tile.windows.to_string());
-        let pill_w = |t: &str| {
-            if count.is_some() {
-                text_layer(t, 11.0, &fg, CGRect::ZERO, scale)
-                    .preferredFrameSize()
-                    .width
-                    .ceil()
-                    + 12.0
-            } else {
-                badge_width(t)
-            }
-        };
         let avail = b.frame.w - 2.0 * CARD_PAD;
         if i == model.selected {
             let name = text_layer(&tile.app_name, 13.0, &fg, CGRect::ZERO, scale);
-            let count_w = count.as_deref().map_or(0.0, |c| 6.0 + pill_w(c));
+            let count_w = count
+                .as_deref()
+                .map_or(0.0, |c| 6.0 + badge_width(c, true, scale));
             let lead = CARD_HEAD + count_w;
-            let badge_w = tile
-                .badge
-                .map_or(0.0, |t| (6.0 + pill_w(t)).min((avail - lead).max(0.0)));
+            let badge_w = tile.badge.map_or(0.0, |t| {
+                (6.0 + badge_width(t, false, scale)).min((avail - lead).max(0.0))
+            });
             let room = avail - lead - badge_w - 8.0;
-            let nw = name.preferredFrameSize().width.ceil().min(room.max(0.0));
-            let name_gap = if nw > 0.0 || count.is_none() {
-                8.0
+            let (nw, name_gap) = if room < NAME_MIN_W {
+                (0.0, 0.0)
             } else {
-                0.0
+                (name.preferredFrameSize().width.ceil().min(room), 8.0)
             };
             let group = CARD_HEAD + name_gap + nw + count_w + badge_w;
             let x = (b.frame.w - group) / 2.0;
@@ -861,35 +879,48 @@ fn layout_thumbs(
             card.addSublayer(&name);
             if let Some(c) = &count {
                 let right = x + CARD_HEAD + name_gap + nw + count_w;
-                let label = badge_layer(c, count_w - 6.0, right, line_y + 5.0, scale);
+                let label = badge_layer(c, count_w - 6.0, right, line_y + 5.0, &badge_bg, scale);
+                o.badges[i].push(offset(label.frame(), b.frame.x, b.frame.y));
                 dim(&label, tile.dimmed);
                 card.addSublayer(&label);
             }
             if let Some(badge) = tile.badge {
                 let w = (badge_w - 6.0).max(0.0);
-                let label = badge_layer(badge, w, x + group, line_y + 5.0, scale);
+                let label = badge_layer(badge, w, x + group, line_y + 5.0, &badge_bg, scale);
+                o.badges[i].insert(0, offset(label.frame(), b.frame.x, b.frame.y));
                 dim(&label, tile.dimmed);
                 card.addSublayer(&label);
             }
         } else {
             // 未选中卡：窗口数与状态角标并排居中。
-            let cw = count.as_deref().map_or(0.0, pill_w);
+            let cw = count
+                .as_deref()
+                .map_or(0.0, |c| badge_width(c, true, scale));
             let gap = if count.is_some() && tile.badge.is_some() {
                 6.0
             } else {
                 0.0
             };
-            let bw = tile
-                .badge
-                .map_or(0.0, |t| pill_w(t).min((avail - cw - gap).max(0.0)));
+            let bw = tile.badge.map_or(0.0, |t| {
+                badge_width(t, false, scale).min((avail - cw - gap).max(0.0))
+            });
             let x0 = (b.frame.w - (cw + gap + bw)) / 2.0;
             if let Some(c) = &count {
-                let label = badge_layer(c, cw, x0 + cw, line_y + 5.0, scale);
+                let label = badge_layer(c, cw, x0 + cw, line_y + 5.0, &badge_bg, scale);
+                o.badges[i].push(offset(label.frame(), b.frame.x, b.frame.y));
                 dim(&label, tile.dimmed);
                 card.addSublayer(&label);
             }
             if let Some(badge) = tile.badge {
-                let label = badge_layer(badge, bw, x0 + cw + gap + bw, line_y + 5.0, scale);
+                let label = badge_layer(
+                    badge,
+                    bw,
+                    x0 + cw + gap + bw,
+                    line_y + 5.0,
+                    &badge_bg,
+                    scale,
+                );
+                o.badges[i].insert(0, offset(label.frame(), b.frame.x, b.frame.y));
                 dim(&label, tile.dimmed);
                 card.addSublayer(&label);
             }
@@ -1014,6 +1045,7 @@ fn layout_icons(
     let scale = place(o, model, width, (height, icons_height(rows, true)), mtm);
     let t = overlay_theme(dark(mtm));
     let (fg, ring, ring_fill) = (cg(t.fg), cg(t.ring), cg(t.ring_fill));
+    let badge_bg = cg(t.badge);
     let Some(root) = o.view.layer() else { return };
     CATransaction::begin();
     CATransaction::setDisableActions(true);
@@ -1021,6 +1053,7 @@ fn layout_icons(
     root.addSublayer(&title_layer(&model.title, width, &fg, scale));
     let x0 = (width - tiles_w) / 2.0;
     o.tiles.clear();
+    o.badges = vec![Vec::new(); model.tiles.len()];
     for (i, tile) in model.tiles.iter().enumerate() {
         let (col, row) = (i % cols, i / cols);
         if row < first_row || row >= first_row + rows {
@@ -1077,19 +1110,28 @@ fn layout_icons(
             &fg,
             scale,
         ));
+        // 状态在格内右下角、窗口数在右上角，与格子边各隔 ICON_BADGE_INSET，落在选中描边的圆角以内；
+        // 状态最宽 ICON_BADGE_MAX_W，超出时文字尾部省略。
         if let Some(badge) = tile.badge {
-            cell.addSublayer(&badge_layer(
-                badge,
-                badge_width(badge),
-                TILE - 4.0,
-                TILE - 22.0,
-                scale,
-            ));
+            let w = badge_width(badge, false, scale).min(ICON_BADGE_MAX_W);
+            let (right, top) = (TILE - ICON_BADGE_INSET, TILE - ICON_BADGE_INSET - BADGE_H);
+            let label = badge_layer(badge, w, right, top, &badge_bg, scale);
+            o.badges[i].push(offset(label.frame(), rect.origin.x, rect.origin.y));
+            cell.addSublayer(&label);
         }
         if tile.windows >= 2 {
-            // 窗口数在格内右上角，右、上各留 18，落在选中描边的圆角以内。
             let n = tile.windows.to_string();
-            cell.addSublayer(&badge_layer(&n, badge_width(&n), TILE - 18.0, 18.0, scale));
+            let w = badge_width(&n, true, scale);
+            let label = badge_layer(
+                &n,
+                w,
+                TILE - ICON_BADGE_INSET,
+                ICON_BADGE_INSET,
+                &badge_bg,
+                scale,
+            );
+            o.badges[i].push(offset(label.frame(), rect.origin.x, rect.origin.y));
+            cell.addSublayer(&label);
         }
         root.addSublayer(&cell);
     }
@@ -1161,6 +1203,7 @@ pub(crate) fn prewarm() {
             unsafe { root.setSublayers(None) };
         }
         o.tiles.clear();
+        o.badges.clear();
     });
 }
 
@@ -1186,6 +1229,7 @@ pub(crate) fn hide() {
         o.slots.clear();
         o.preview_frames.clear();
         o.kinds.clear();
+        o.badges.clear();
     });
 }
 
@@ -1199,6 +1243,27 @@ pub fn overlay_tile_frame(i: usize) -> Option<Rect> {
             y: (o.origin.1 + r.origin.y).round() as i32,
             w: r.size.width.round() as i32,
             h: r.size.height.round() as i32,
+        })
+    })
+}
+
+/// 测试与诊断用：浮层第 `i` 项当前画出的角标底板的全局位置（点，左上原点），先状态后窗口数；
+/// 浮层未显示、该项不可见或没有角标时为空。
+pub fn overlay_badge_frames(i: usize) -> Vec<Rect> {
+    OVERLAY.with_borrow(|slot| {
+        let Some(o) = slot.as_ref() else {
+            return Vec::new();
+        };
+        o.badges.get(i).map_or_else(Vec::new, |frames| {
+            frames
+                .iter()
+                .map(|r| Rect {
+                    x: (o.origin.0 + r.origin.x).round() as i32,
+                    y: (o.origin.1 + r.origin.y).round() as i32,
+                    w: r.size.width.round() as i32,
+                    h: r.size.height.round() as i32,
+                })
+                .collect()
         })
     })
 }

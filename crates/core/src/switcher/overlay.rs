@@ -26,6 +26,27 @@ pub const GAP: f64 = 6.0;
 pub const PADDING: f64 = 28.0;
 /// 面板最大宽度占屏幕宽度的比例。
 pub const MAX_WIDTH_RATIO: f64 = 0.8;
+/// 角标（窗口数与状态）底板的高度（逻辑单位）。
+pub const BADGE_H: f64 = 18.0;
+/// 角标底板的圆角半径。
+pub const BADGE_RADIUS: f64 = 6.0;
+/// 角标文字左右各留的内边距。
+pub const BADGE_PAD: f64 = 6.0;
+/// 窗口数底板的最小宽度。
+pub const COUNT_MIN_W: f64 = 22.0;
+/// 应用图标样式里角标与格子边的距离：窗口数距上、右，状态距下、右。
+pub const ICON_BADGE_INSET: f64 = 18.0;
+/// 应用图标样式状态角标的最大宽度（`TILE − 2 × ICON_BADGE_INSET`），超出时文字尾部省略。
+pub const ICON_BADGE_MAX_W: f64 = 134.0;
+/// 缩略图选中卡信息行里名称至少要有的剩余宽度：不足时名称连同名称间距一起收起。
+pub const NAME_MIN_W: f64 = 28.0;
+
+/// 角标底板的宽度（逻辑单位）：实测字宽 `text_w`（逻辑单位）向上取整，加左右内边距；
+/// `digits` 为窗口数时不小于 `COUNT_MIN_W`。
+pub fn pill_width(text_w: f64, digits: bool) -> f64 {
+    let w = text_w.ceil() + 2.0 * BADGE_PAD;
+    if digits { w.max(COUNT_MIN_W) } else { w }
+}
 
 /// 一个图标格。
 #[derive(Clone, Debug, PartialEq)]
@@ -303,6 +324,14 @@ mod tests {
             (None, DEFAULT_ASPECT, "")
         );
         assert_eq!(t[4].aspect, DEFAULT_ASPECT);
+    }
+
+    #[test]
+    fn pill_width_measured_with_digit_minimum() {
+        assert_eq!(pill_width(5.0, true), 22.0);
+        assert_eq!(pill_width(30.2, false), 43.0);
+        assert_eq!(pill_width(5.0, false), 17.0);
+        assert_eq!(pill_width(13.4, true), 26.0);
     }
 
     #[test]
