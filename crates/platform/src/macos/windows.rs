@@ -521,7 +521,7 @@ pub fn refresh_window_info_blocking(pids: &[i32]) {
 }
 
 /// 窗口所在进程：先查缓存，再查 CGWindowList。
-fn window_pid(wid: u32) -> Option<i32> {
+pub(crate) fn window_pid(wid: u32) -> Option<i32> {
     CACHE
         .with_borrow(|c| c.get(wid).map(|e| e.pid))
         .or_else(|| {
@@ -532,12 +532,16 @@ fn window_pid(wid: u32) -> Option<i32> {
         })
 }
 
+/// 窗口 `wid` 在线程局部缓存里的 AX 元素与是否在当前桌面（第二项）；只查缓存、不补扫。必须在主线程调用。
+pub(crate) fn cached_element(wid: u32) -> Option<(SendElem, Option<bool>)> {
+    CACHE.with_borrow(|c| c.get(wid).map(|e| (e.elem.clone(), e.on_current_desktop)))
+}
+
 /// 窗口的 AX 元素与桌面归属；缓存未命中时先阻塞补扫一次该进程。
-fn window_element(wid: u32, pid: i32) -> Option<(SendElem, Option<bool>)> {
-    let get = || CACHE.with_borrow(|c| c.get(wid).map(|e| (e.elem.clone(), e.on_current_desktop)));
-    get().or_else(|| {
+pub(crate) fn window_element(wid: u32, pid: i32) -> Option<(SendElem, Option<bool>)> {
+    cached_element(wid).or_else(|| {
         refresh_window_info_blocking(&[pid]);
-        get()
+        cached_element(wid)
     })
 }
 

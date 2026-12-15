@@ -2416,3 +2416,739 @@ fn window_at(x: i32, y: i32) -> String {
     }
     "none".into()
 }
+
+/// tabs-smoke 的测试页目录。
+const TAB_PAGES: &str = "/tmp/tt-tab-smoke";
+/// tabs-smoke 驱动自己的会话号。
+const TAB_TOKEN: u64 = 9_000_001;
+
+/// 被测浏览器：标签读取用的种类、bundle id 与 `open -a` 用的应用名。
+#[derive(Clone, Copy)]
+struct TabApp {
+    browser: tabtile_platform::Browser,
+    bundle: &'static str,
+    name: &'static str,
+}
+
+/// tabs-smoke 的结果行计数：每行既打印 `case:` 行，也计入通过数或失败数。
+struct Tally {
+    cases: Cases,
+    ok: u32,
+    fail: u32,
+}
+
+impl Tally {
+    fn check(&mut self, name: &str, pass: bool, detail: impl std::fmt::Display) {
+        self.cases.check(name, pass, detail);
+        if pass {
+            self.ok += 1;
+        } else {
+            self.fail += 1;
+        }
+    }
+}
+
+/// 写出测试页：第 1 页第一次离开时弹离开确认（之后不再弹，收尾关窗不受拦），第 2 页每 0.3 秒改标题。
+fn write_tab_pages() -> std::io::Result<()> {
+    std::fs::create_dir_all(TAB_PAGES)?;
+    let pages = [
+        (
+            "tt-tab-1",
+            r#"<h1 style="font-size:80px">tt-tab-1</h1><script>let asked=false;addEventListener("beforeunload",e=>{if(asked)return;asked=true;e.preventDefault();e.returnValue=""})</script>"#,
+        ),
+        (
+            "tt-tab-2",
+            r#"<h1>tt-tab-2</h1><script>let n=0;setInterval(()=>{document.title="tt-tab-2 "+(++n)},300)</script>"#,
+        ),
+        ("tt-tab-3", "<h1>tt-tab-3</h1>"),
+        ("tt-tab-4", "<h1>tt-tab-4</h1>"),
+        ("tt-tab-5", "<h1>tt-tab-5</h1>"),
+        ("tt-tab-a11y", "<h1>tt-tab-a11y</h1>"),
+    ];
+    for (name, body) in pages {
+        std::fs::write(
+            format!("{TAB_PAGES}/{name}.html"),
+            format!("<!doctype html><title>{name}</title>{body}"),
+        )?;
+    }
+    Ok(())
+}
+
+/// 测试页 `name` 的文件路径。
+fn tab_page(name: &str) -> String {
+    format!("{TAB_PAGES}/{name}.html")
+}
+
+/// 浏览器正在运行的进程号。
+fn bundle_pid(bundle: &'static str) -> Option<i32> {
+    on_main(move |_| {
+        NSRunningApplication::runningApplicationsWithBundleIdentifier(&NSString::from_str(bundle))
+            .iter()
+            .map(|a| a.processIdentifier())
+            .next()
+    })
+}
+
+/// 浏览器 `pid` 的全部窗口键与标题（先阻塞补扫）。
+fn browser_windows(pid: i32) -> Vec<(u64, String)> {
+    refresh(vec![pid]);
+    windows_of(&snapshot().0, pid)
+        .into_iter()
+        .map(|w| (w.key, w.title.clone()))
+        .collect()
+}
+
+/// 浏览器当前的全部窗口键（没运行时为空）。
+fn known_windows(app: TabApp) -> Vec<u64> {
+    bundle_pid(app.bundle)
+        .map(|pid| browser_windows(pid).into_iter().map(|(k, _)| k).collect())
+        .unwrap_or_default()
+}
+
+/// 用 `open` 打开测试页后，等浏览器出现一个不在 `known` 里、标题满足 `want` 的新窗口（10 秒），返回进程号与窗口键。
+fn open_tab_window(
+    app: TabApp,
+    args: &[String],
+    known: &[u64],
+    want: impl Fn(&str) -> bool,
+) -> Option<(i32, u64)> {
+    let _ = std::process::Command::new("/usr/bin/open")
+        .args(args)
+        .status();
+    wait_new_window(app, known, want)
+}
+
+/// 等浏览器出现一个不在 `known` 里、标题满足 `want` 的新窗口（10 秒）。
+fn wait_new_window(app: TabApp, known: &[u64], want: impl Fn(&str) -> bool) -> Option<(i32, u64)> {
+    let mut found = None;
+    harness::wait_until(Duration::from_secs(10), || {
+        found = bundle_pid(app.bundle).and_then(|pid| {
+            browser_windows(pid)
+                .into_iter()
+                .find(|(k, t)| !known.contains(k) && want(t))
+                .map(|(k, _)| (pid, k))
+        });
+        found.is_some()
+    });
+    found
+}
+
+/// Chrome、Edge 新开一个测试窗口的 `open` 参数（总是新窗口）。
+fn chromium_args(app: TabApp, pages: &[&str]) -> Vec<String> {
+    let mut args = vec![
+        "-na".to_owned(),
+        app.name.to_owned(),
+        "--args".to_owned(),
+        "--new-window".to_owned(),
+    ];
+    args.extend(pages.iter().map(|p| format!("file://{}", tab_page(p))));
+    args
+}
+
+/// 读辅助功能属性；读不到时为 None。
+fn ax_copy(
+    e: &objc2_application_services::AXUIElement,
+    name: &str,
+) -> Option<objc2_core_foundation::CFRetained<objc2_core_foundation::CFType>> {
+    use objc2_core_foundation::{CFRetained, CFString, CFType};
+    let mut v: *const CFType = std::ptr::null();
+    // SAFETY: v 为有效的输出指针；成功时按 Copy 规则返回 +1 引用。
+    let err = unsafe {
+        e.copy_attribute_value(&CFString::from_str(name), std::ptr::NonNull::from(&mut v))
+    };
+    // SAFETY: 成功时 v 为空或由调用方持有的 +1 引用。
+    (err == objc2_application_services::AXError::Success)
+        .then(|| std::ptr::NonNull::new(v.cast_mut()).map(|p| unsafe { CFRetained::from_raw(p) }))
+        .flatten()
+}
+
+/// 元素数组属性（`AXChildren` 等）；读不到时为空。
+fn ax_list(
+    e: &objc2_application_services::AXUIElement,
+    name: &str,
+) -> Vec<objc2_core_foundation::CFRetained<objc2_application_services::AXUIElement>> {
+    use objc2_application_services::AXUIElement;
+    use objc2_core_foundation::CFArray;
+    let Some(list) = ax_copy(e, name).and_then(|v| v.downcast::<CFArray>().ok()) else {
+        return Vec::new();
+    };
+    // SAFETY: 这些属性的元素都是 AXUIElement。
+    let list: &CFArray<AXUIElement> = unsafe { list.cast_unchecked() };
+    list.iter().collect()
+}
+
+/// 字符串属性；读不到时为空串。
+fn ax_text(e: &objc2_application_services::AXUIElement, name: &str) -> String {
+    ax_copy(e, name)
+        .and_then(|v| v.downcast::<objc2_core_foundation::CFString>().ok())
+        .map(|s| s.to_string())
+        .unwrap_or_default()
+}
+
+/// 经菜单栏按下 Safari 文件菜单里的“新建窗口”，返回是否按下成功。
+fn safari_new_window(pid: i32) -> bool {
+    on_main(move |_| {
+        use objc2_application_services::{AXError, AXUIElement};
+        use objc2_core_foundation::CFString;
+        // SAFETY: 为有效进程号创建应用元素。
+        let app = unsafe { AXUIElement::new_application(pid) };
+        let Some(bar) = ax_copy(&app, "AXMenuBar").and_then(|v| v.downcast::<AXUIElement>().ok())
+        else {
+            return false;
+        };
+        let menus = ax_list(&bar, "AXChildren");
+        let Some(file) = menus.get(2) else {
+            return false;
+        };
+        let item = ax_list(file, "AXChildren")
+            .iter()
+            .flat_map(|m| ax_list(m, "AXChildren"))
+            .find(|i| ["New Window", "新建窗口"].contains(&ax_text(i, "AXTitle").as_str()));
+        // SAFETY: 动作名为有效 CFString。
+        item.is_some_and(
+            |i| unsafe { i.perform_action(&CFString::from_str("AXPress")) } == AXError::Success,
+        )
+    })
+}
+
+/// 浏览器 `pid` 的焦点窗口子角色（确认框为 `AXDialog`）。
+fn focused_subrole(pid: i32) -> String {
+    on_main(move |_| {
+        use objc2_application_services::AXUIElement;
+        // SAFETY: 为有效进程号创建应用元素。
+        let app = unsafe { AXUIElement::new_application(pid) };
+        ax_copy(&app, "AXFocusedWindow")
+            .and_then(|v| v.downcast::<AXUIElement>().ok())
+            .map(|w| ax_text(&w, "AXSubrole"))
+            .unwrap_or_default()
+    })
+}
+
+/// 在主线程用驱动的会话号读窗口 `key` 的标签，返回读数与耗时。
+fn read_tab_window(app: TabApp, key: u64) -> (tabtile_platform::TabRead, Duration) {
+    on_main(move |_| {
+        let start = Instant::now();
+        let r = tabtile_platform::tabs_blocking(TAB_TOKEN, app.browser, key);
+        (r, start.elapsed())
+    })
+}
+
+/// 读数里的标签；不是标签列表时为空。
+fn tab_list(r: &tabtile_platform::TabRead) -> &[tabtile_platform::TabInfo] {
+    match r {
+        tabtile_platform::TabRead::Tabs(tabs) => tabs,
+        _ => &[],
+    }
+}
+
+/// 读数第 `index` 个标签作为关闭目标（按读数填标签数与是否当前）。
+fn tab_target(
+    window: u64,
+    r: &tabtile_platform::TabRead,
+    index: usize,
+) -> Option<tabtile_platform::TabTarget> {
+    let tabs = tab_list(r);
+    tabs.get(index).map(|t| tabtile_platform::TabTarget {
+        window,
+        id: t.id,
+        index,
+        count: tabs.len(),
+        active: t.active == Some(true),
+    })
+}
+
+/// 当前为真的标签下标（恰好一个时）。
+fn single_active(r: &tabtile_platform::TabRead) -> Option<usize> {
+    let tabs = tab_list(r);
+    let actives: Vec<usize> = (0..tabs.len())
+        .filter(|&i| tabs[i].active == Some(true))
+        .collect();
+    (actives.len() == 1 && tabs.iter().all(|t| t.active.is_some())).then(|| actives[0])
+}
+
+/// 读数的结果摘要（不含标题）。
+fn tab_summary(r: &tabtile_platform::TabRead) -> String {
+    match r {
+        tabtile_platform::TabRead::Tabs(t) => {
+            format!("tabs={} active={:?}", t.len(), single_active(r))
+        }
+        tabtile_platform::TabRead::Window(t) => format!("window id={}", t.id.0),
+        tabtile_platform::TabRead::Gone => "gone".to_owned(),
+        tabtile_platform::TabRead::Unreadable => "unreadable".to_owned(),
+    }
+}
+
+/// 在主线程阻塞关闭标签 `target`。
+fn close_tab_now(
+    app: TabApp,
+    target: tabtile_platform::TabTarget,
+) -> (tabtile_platform::TabClose, Duration) {
+    on_main(move |_| {
+        let start = Instant::now();
+        let r = tabtile_platform::close_tab_blocking(TAB_TOKEN, app.browser, target);
+        (r, start.elapsed())
+    })
+}
+
+/// 关闭结果的名字（不含读数内容）。
+fn close_name(r: &tabtile_platform::TabClose) -> String {
+    use tabtile_platform::TabClose;
+    match r {
+        TabClose::Closed(read) => format!("closed({})", tab_summary(read)),
+        TabClose::Changed(read) => format!("changed({})", tab_summary(read)),
+        TabClose::Failed => "failed".to_owned(),
+        TabClose::Blocked => "blocked".to_owned(),
+        TabClose::Unsure => "unsure".to_owned(),
+    }
+}
+
+/// 在主线程把窗口 `key` 调到前台。
+fn raise_window(key: u64) {
+    on_main(move |_| {
+        let _ = tabtile_platform::activate(&tabtile_platform::ItemId::Window(key));
+    });
+}
+
+/// `tabs-smoke <chrome|edge|safari>` 子命令：在自己打开的测试窗口里验证标签读取、身份、切换、关闭与离开确认。
+/// 每行结果为 `case:` 行，最后输出 `tabs-smoke: N ok, M fail`；无论成败都关闭本次打开的窗口。
+pub fn tabs_smoke(args: &[String]) -> bool {
+    use tabtile_platform::Browser;
+    let app = match args.first().map(String::as_str) {
+        Some("chrome") => TabApp {
+            browser: Browser::Chrome,
+            bundle: "com.google.Chrome",
+            name: "Google Chrome",
+        },
+        Some("edge") => TabApp {
+            browser: Browser::Edge,
+            bundle: "com.microsoft.edgemac",
+            name: "Microsoft Edge",
+        },
+        Some("safari") => TabApp {
+            browser: Browser::Safari,
+            bundle: "com.apple.Safari",
+            name: "Safari",
+        },
+        other => {
+            out!("tabs-smoke: 未知浏览器 {other:?}");
+            return false;
+        }
+    };
+    harness::run(move || {
+        let mut t = Tally {
+            cases: Cases::new(),
+            ok: 0,
+            fail: 0,
+        };
+        let mut ours = Vec::new();
+        if !on_main(|_| tabtile_platform::accessibility_trusted(true)) {
+            t.check("accessibility", false, "未获得辅助功能权限");
+        } else if let Err(e) = write_tab_pages() {
+            t.check("pages", false, format!("写测试页失败 {e}"));
+        } else {
+            let chrome = app.browser == tabtile_platform::Browser::Chrome;
+            if chrome {
+                a11y_shot(app, "before", &mut ours);
+            }
+            tabs_cases(app, &mut t, &mut ours);
+            if chrome {
+                a11y_shot(app, "after", &mut ours);
+            }
+        }
+        for key in ours {
+            on_main(move |_| {
+                let _ = tabtile_platform::perform(
+                    tabtile_platform::ActionKey::Close,
+                    &tabtile_platform::ItemId::Window(key),
+                );
+            });
+            std::thread::sleep(Duration::from_millis(600));
+        }
+        out!("tabs-smoke: {} ok, {} fail", t.ok, t.fail);
+        t.fail == 0 && t.ok == 8
+    })
+}
+
+/// tabs-smoke 的各行；本次打开的窗口记入 `ours`，由调用方收尾关闭。
+fn tabs_cases(app: TabApp, t: &mut Tally, ours: &mut Vec<u64>) {
+    use tabtile_platform::{TabClose, TabRead, TabRef};
+    let safari = app.browser == tabtile_platform::Browser::Safari;
+    let known = known_windows(app);
+    if safari && !known.is_empty() {
+        t.check(
+            "open",
+            false,
+            "Safari 已有窗口，未动（测试窗口只在 Safari 没有窗口时打开）",
+        );
+        return;
+    }
+    let names = ["tt-tab-1", "tt-tab-2", "tt-tab-3", "tt-tab-4"];
+    let args = if safari {
+        let mut a = vec!["-a".to_owned(), app.name.to_owned()];
+        a.extend(names.iter().map(|n| tab_page(n)));
+        a
+    } else {
+        chromium_args(app, &names)
+    };
+    let Some((pid, a)) = open_tab_window(app, &args, &known, |title| title.starts_with("tt-tab-"))
+    else {
+        t.check("open", false, "测试窗口没有出现");
+        return;
+    };
+    ours.push(a);
+    out!("tabs-smoke: browser pid={pid} window={a}");
+    tabtile_platform::tabs_begin(TAB_TOKEN);
+    // 等 4 个页面都加载出标题。
+    let mut first = TabRead::Unreadable;
+    let mut took = Duration::ZERO;
+    harness::wait_until(Duration::from_secs(8), || {
+        (first, took) = read_tab_window(app, a);
+        let tabs = tab_list(&first);
+        tabs.len() == 4
+            && tabs
+                .iter()
+                .zip(names)
+                .all(|(tab, n)| tab.title.starts_with(n))
+    });
+    let tabs = tab_list(&first).to_vec();
+    let in_order = tabs.len() == 4
+        && tabs
+            .iter()
+            .zip(names)
+            .all(|(tab, n)| tab.title.starts_with(n));
+    t.check(
+        "read",
+        in_order && single_active(&first).is_some(),
+        format!("{} {} ms", tab_summary(&first), took.as_millis()),
+    );
+
+    // identity：等第 2 页改过标题（后台页的定时器可能被限流，最多等 3 秒）后重读，身份逐个不变。
+    let title2 = |r: &TabRead| tab_list(r).get(1).map(|x| x.title.clone());
+    let mut again = TabRead::Unreadable;
+    let retitled = harness::wait_until(Duration::from_secs(3), || {
+        (again, _) = read_tab_window(app, a);
+        title2(&again).is_some() && title2(&again) != title2(&first)
+    });
+    let ids = |r: &TabRead| tab_list(r).iter().map(|x| x.id).collect::<Vec<_>>();
+    t.check(
+        "identity",
+        !tabs.is_empty() && retitled && ids(&again) == ids(&first),
+        format!("same={} retitled={retitled}", ids(&again) == ids(&first)),
+    );
+
+    // select：选第 3 个，回读它为当前。
+    let third = tab_list(&again).get(2).map(|x| x.id);
+    let selected = third.is_some_and(|id| {
+        on_main(move |_| {
+            tabtile_platform::switch_tab_blocking(
+                TAB_TOKEN,
+                app.browser,
+                TabRef { window: a, id },
+                true,
+            )
+        })
+    });
+    let (after, _) = read_tab_window(app, a);
+    t.check(
+        "select",
+        selected && single_active(&after) == Some(2),
+        format!("switched={selected} {}", tab_summary(&after)),
+    );
+
+    // changed：用过期的标签数关第 4 个，得“已变化”且没关任何页。
+    let stale = tab_target(a, &after, 3).map(|mut x| {
+        x.count = 3;
+        x
+    });
+    let (r, _) = stale.map_or((TabClose::Failed, Duration::ZERO), |x| {
+        close_tab_now(app, x)
+    });
+    let (kept, _) = read_tab_window(app, a);
+    t.check(
+        "changed",
+        matches!(r, TabClose::Changed(_)) && ids(&kept) == ids(&after),
+        format!("{} then {}", close_name(&r), tab_summary(&kept)),
+    );
+
+    // close-background：另开第二个窗口放在前台，关第一个窗口的第 4 页。
+    let known = known_windows(app);
+    let second = if safari {
+        if safari_new_window(pid) {
+            wait_new_window(app, &known, |_| true)
+        } else {
+            None
+        }
+    } else {
+        open_tab_window(app, &chromium_args(app, &["tt-tab-5"]), &known, |title| {
+            title.starts_with("tt-tab-5")
+        })
+    };
+    let Some((_, b)) = second else {
+        t.check("close-background", false, "第二个测试窗口没有出现");
+        return;
+    };
+    ours.push(b);
+    harness::wait_until(Duration::from_secs(3), || focused_key() == Some(b));
+    let (before, _) = read_tab_window(app, a);
+    let active_before = single_active(&before).map(|i| tab_list(&before)[i].id);
+    let fourth = tab_target(a, &before, 3);
+    let (r, took) = fourth.map_or((TabClose::Failed, Duration::ZERO), |x| {
+        close_tab_now(app, x)
+    });
+    let (left, _) = read_tab_window(app, a);
+    let gone = fourth.is_some_and(|x| tab_list(&left).iter().all(|y| y.id != x.id));
+    let active_after = single_active(&left).map(|i| tab_list(&left)[i].id);
+    let front = focused_key();
+    t.check(
+        "close-background",
+        matches!(r, TabClose::Closed(_))
+            && tab_list(&left).len() == 3
+            && gone
+            && active_after == active_before
+            && front == Some(b),
+        format!(
+            "{} {} ms left={} same_active={} front_is_second={}",
+            close_name(&r),
+            took.as_millis(),
+            tab_list(&left).len(),
+            active_after == active_before,
+            front == Some(b)
+        ),
+    );
+
+    // close-active：关当前页。
+    let (now, _) = read_tab_window(app, a);
+    let current = single_active(&now).and_then(|i| tab_target(a, &now, i));
+    let (r, took) = current.map_or((TabClose::Failed, Duration::ZERO), |x| {
+        close_tab_now(app, x)
+    });
+    let (left, _) = read_tab_window(app, a);
+    t.check(
+        "close-active",
+        matches!(r, TabClose::Closed(_)) && tab_list(&left).len() == 2,
+        format!(
+            "{} {} ms left={}",
+            close_name(&r),
+            took.as_millis(),
+            tab_list(&left).len()
+        ),
+    );
+
+    // blocked：第一个窗口调到前台、选中第 1 页并取得用户激活，关它得“弹出确认框”，Esc 取消后标签仍在。
+    blocked_case(app, t, pid, a);
+
+    if safari {
+        // entry：新建窗口只有一页（无标签栏）读成窗口项；两页的测试窗口关后台页后剩下的成为窗口项。
+        let (single, _) = read_tab_window(app, b);
+        let (two, _) = read_tab_window(app, a);
+        let background =
+            (0..tab_list(&two).len()).find(|&i| tab_list(&two)[i].active == Some(false));
+        let target = background.and_then(|i| tab_target(a, &two, i));
+        let (r, _) = target.map_or((TabClose::Failed, Duration::ZERO), |x| {
+            close_tab_now(app, x)
+        });
+        t.check(
+            "entry",
+            matches!(single, TabRead::Window(_))
+                && matches!(r, TabClose::Closed(TabRead::Window(_))),
+            format!("single={} then {}", tab_summary(&single), close_name(&r)),
+        );
+    } else {
+        // close-last：只有一页的窗口关掉后窗口随之关闭。
+        let (single, _) = read_tab_window(app, b);
+        let target = tab_target(b, &single, 0);
+        let (r, took) = target.map_or((TabClose::Failed, Duration::ZERO), |x| {
+            close_tab_now(app, x)
+        });
+        t.check(
+            "close-last",
+            matches!(r, TabClose::Closed(TabRead::Gone)),
+            format!("{} {} ms", close_name(&r), took.as_millis()),
+        );
+    }
+}
+
+/// blocked 行：选中并点击第 1 页取得用户激活后关它，应得 `Blocked`；确认框出现在焦点上时按 Esc 取消，标签仍在。
+/// 点击与 Esc 发出前都核对焦点，不符时这一行失败、不发输入。
+fn blocked_case(app: TabApp, t: &mut Tally, pid: i32, a: u64) {
+    use tabtile_platform::{TabClose, TabRef};
+    raise_window(a);
+    harness::wait_until(Duration::from_secs(3), || focused_key() == Some(a));
+    let (now, _) = read_tab_window(app, a);
+    let first = tab_list(&now).first().map(|x| x.id);
+    if let Some(id) = first {
+        on_main(move |_| {
+            tabtile_platform::switch_tab_blocking(
+                TAB_TOKEN,
+                app.browser,
+                TabRef { window: a, id },
+                true,
+            )
+        });
+    }
+    let (now, _) = read_tab_window(app, a);
+    let frame = on_main(|_| {
+        tabtile_platform::focused_window()
+            .and_then(|w| tabtile_platform::window_info(&w).ok())
+            .map(|i| (i.key, i.frame))
+    });
+    let Some((key, f)) = frame
+        .filter(|(k, _)| *k == a)
+        .filter(|_| single_active(&now) == Some(0))
+    else {
+        t.check(
+            "blocked",
+            false,
+            format!(
+                "准备失败：焦点不是测试窗口或第 1 页不是当前 {}",
+                tab_summary(&now)
+            ),
+        );
+        return;
+    };
+    let (x, y) = (f.x + f.w / 2, f.y + f.h * 2 / 3);
+    mouse_button(x, y, true, &[]);
+    mouse_button(x, y, false, &[]);
+    std::thread::sleep(Duration::from_millis(400));
+    let Some(target) = tab_target(key, &now, 0) else {
+        t.check("blocked", false, "读不到第 1 页");
+        return;
+    };
+    let (r, took) = close_tab_now(app, target);
+    let dialog = focused_subrole(pid);
+    if dialog == "AXDialog" {
+        tap(53, 0);
+        std::thread::sleep(Duration::from_millis(600));
+    }
+    let (after, _) = read_tab_window(app, a);
+    let kept = tab_list(&after).iter().any(|x| x.id == target.id);
+    t.check(
+        "blocked",
+        matches!(r, TabClose::Blocked) && dialog == "AXDialog" && kept,
+        format!(
+            "{} {} ms focus={dialog} kept={kept}",
+            close_name(&r),
+            took.as_millis()
+        ),
+    );
+}
+
+/// Chrome：在焦点窗口的地址栏（窗口里第一个 `AXTextField`，不进网页与滚动区域）填入 `url`，返回是否填入成功。
+fn chrome_fill_address(pid: i32, url: &'static str) -> bool {
+    on_main(move |_| {
+        use objc2_application_services::{AXError, AXUIElement};
+        use objc2_core_foundation::{CFBoolean, CFString};
+        // SAFETY: 为有效进程号创建应用元素。
+        let app = unsafe { AXUIElement::new_application(pid) };
+        let Some(w) =
+            ax_copy(&app, "AXFocusedWindow").and_then(|v| v.downcast::<AXUIElement>().ok())
+        else {
+            return false;
+        };
+        let mut queue = std::collections::VecDeque::from([(w, 0)]);
+        while let Some((e, depth)) = queue.pop_front() {
+            for k in ax_list(&e, "AXChildren") {
+                let role = ax_text(&k, "AXRole");
+                if role == "AXTextField" {
+                    // SAFETY: 写入地址栏的焦点与文本属性。
+                    return unsafe {
+                        let _ = k.set_attribute_value(
+                            &CFString::from_str("AXFocused"),
+                            CFBoolean::new(true),
+                        );
+                        k.set_attribute_value(
+                            &CFString::from_str("AXValue"),
+                            &CFString::from_str(url),
+                        ) == AXError::Success
+                    };
+                }
+                if depth < 12 && role != "AXWebArea" && role != "AXScrollArea" {
+                    queue.push_back((k, depth + 1));
+                }
+            }
+        }
+        false
+    })
+}
+
+/// Chrome：新开一个测试页窗口，经地址栏转到 `chrome://accessibility`（命令行不接受 chrome:// 地址），截取页面上部
+/// （全局辅助功能开关所在）存为 `TAB_PAGES/a11y-<stage>.png`，整窗截图随即删除（页面下方会列出所有标签页）；截完关掉
+/// 该窗口。读取前后各截一次，供人工比对全局开关是否被打开。回车前核对焦点窗口是该测试窗口；未获屏幕录制权限时只输出提示。
+fn a11y_shot(app: TabApp, stage: &str, ours: &mut Vec<u64>) {
+    if !on_main(|_| tabtile_platform::screen_capture_allowed()) {
+        out!("diag: a11y {stage} 未获屏幕录制权限，未截图");
+        return;
+    }
+    let known = known_windows(app);
+    let args = chromium_args(app, &["tt-tab-a11y"]);
+    let Some((pid, c)) = open_tab_window(app, &args, &known, |t| t.starts_with("tt-tab-a11y"))
+    else {
+        out!("diag: a11y {stage} 测试窗口没有出现");
+        return;
+    };
+    ours.push(c);
+    raise_window(c);
+    let focused = harness::wait_until(Duration::from_secs(3), || focused_key() == Some(c));
+    let filled = focused && chrome_fill_address(pid, "chrome://accessibility");
+    std::thread::sleep(Duration::from_millis(300));
+    if !filled || focused_key() != Some(c) {
+        out!("diag: a11y {stage} 未能填入地址（focused={focused} filled={filled}）");
+        return;
+    }
+    tap(36, 0);
+    let loaded = harness::wait_until(Duration::from_secs(5), || {
+        browser_windows(pid)
+            .iter()
+            .any(|(k, t)| *k == c && t.contains("ccessibility"))
+    });
+    if !loaded {
+        out!("diag: a11y {stage} 页面没有打开");
+        return;
+    }
+    std::thread::sleep(Duration::from_millis(1000));
+    let full = format!("{TAB_PAGES}/a11y-full.png");
+    let crop = format!("{TAB_PAGES}/a11y-{stage}.png");
+    let shot = std::process::Command::new("/usr/sbin/screencapture")
+        .args(["-x", "-o", "-l", &c.to_string(), &full])
+        .status()
+        .is_ok_and(|s| s.success());
+    let size = |key: &str| -> Option<u32> {
+        let out = std::process::Command::new("/usr/bin/sips")
+            .args(["-g", key, &full])
+            .output()
+            .ok()?;
+        String::from_utf8_lossy(&out.stdout).lines().find_map(|l| {
+            l.trim()
+                .strip_prefix(&format!("{key}: "))
+                .and_then(|v| v.parse().ok())
+        })
+    };
+    let cropped = shot
+        && size("pixelWidth")
+            .zip(size("pixelHeight"))
+            .is_some_and(|(w, h)| {
+                std::process::Command::new("/usr/bin/sips")
+                    .args([
+                        "--cropToHeightWidth",
+                        &(h * 45 / 100).to_string(),
+                        &w.to_string(),
+                        "--cropOffset",
+                        "0",
+                        "0",
+                        &full,
+                        "--out",
+                        &crop,
+                    ])
+                    .output()
+                    .is_ok_and(|o| o.status.success())
+            });
+    let _ = std::fs::remove_file(&full);
+    out!("diag: a11y {stage} shot={shot} cropped={cropped} path={crop}");
+    on_main(move |_| {
+        let _ = tabtile_platform::perform(
+            tabtile_platform::ActionKey::Close,
+            &tabtile_platform::ItemId::Window(c),
+        );
+    });
+    std::thread::sleep(Duration::from_millis(600));
+}

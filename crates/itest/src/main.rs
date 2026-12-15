@@ -184,6 +184,8 @@ fn main() -> ExitCode {
         #[cfg(target_os = "macos")]
         Some("thumbs-smoke") => mac_switcher::thumbs_smoke(&args[1..]),
         #[cfg(target_os = "macos")]
+        Some("tabs-smoke") => mac_switcher::tabs_smoke(&args[1..]),
+        #[cfg(target_os = "macos")]
         Some("thumbs-auth") => switcher::thumbs_auth(),
         #[cfg(target_os = "macos")]
         Some("switcher-keys") => mac_switcher::switcher_keys(),
