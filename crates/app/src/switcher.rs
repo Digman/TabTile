@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use tabtile_core::config::Config;
 use tabtile_core::geometry::Display;
-use tabtile_core::i18n::{self, Label, Lang};
+use tabtile_core::i18n::{self, Lang};
 use tabtile_core::switcher::{
     ActionKey, AppId, Browser, Input, Item, ItemId, ListContext, NavKey, OnRelease, Output,
     OverlayModel, OverlayPosition, QUIT_CONFIRM_MS, Recency, Session, Snapshot, Style, TabRef,
@@ -181,8 +181,8 @@ struct Active {
     capture: bool,
     /// 读不到标签时回退的窗口列表：底部换回退提示与上下箭头，操作键已停用。
     fallback: bool,
-    /// 底部临时提示与截止时刻（首次真正显示时填）。
-    notice: Option<(Label, Option<u64>)>,
+    /// 底部临时提示。
+    notice: Option<tabs_mode::Notice>,
 }
 
 /// 切换器控制器：会话、最近使用记录、图标缓存与快照里的 pid、窗口、应用对应关系。
@@ -475,7 +475,7 @@ impl SwitcherController {
                 let Some(a) = self.active.as_mut() else {
                     return;
                 };
-                let Some((_, Some(due))) = a.notice else {
+                let Some(tabs_mode::Notice { due: Some(due), .. }) = a.notice else {
                     return;
                 };
                 if now_ms < due {
@@ -582,7 +582,7 @@ impl SwitcherController {
         if self.active.as_ref().is_some_and(|a| a.shown) {
             self.show(ui);
         } else if self.tabs_shown() {
-            self.show_tabs(ui);
+            self.show_tabs(ui, tabs_mode::Frame::Plain);
         }
     }
 
@@ -643,7 +643,7 @@ impl SwitcherController {
         if a.fallback {
             m.hint = a.show_hints.then(|| i18n::FALLBACK_HINT.text(a.lang));
             m.arrows = true;
-            m.prompt = a.notice.map(|(l, _)| l.text(a.lang).to_owned());
+            m.prompt = a.notice.map(|n| n.label.text(a.lang).to_owned());
         }
         m
     }
@@ -699,13 +699,14 @@ impl SwitcherController {
         }
     }
 
-    /// 焦点窗口变化：记为最近使用（锁屏期间不记）。
-    pub fn on_focus(&mut self, key: Option<WindowKey>) {
+    /// 焦点窗口变化：记为最近使用（锁屏期间不记）；标签模式进行中时一并交给它（含未知焦点）。
+    pub fn on_focus(&mut self, key: Option<WindowKey>, ui: &mut impl SwitcherUi) {
         if let Some(k) = key
             && !self.locked
         {
             self.recency.touch_window(k);
         }
+        self.tabs_focus(key, ui);
     }
 
     /// 前台应用变化：记为应用最近使用（只用于无窗口应用的排序）；为空时忽略。
@@ -1110,7 +1111,7 @@ mod tests {
     /// 按 `order`（最近使用在前）设置最近使用记录。
     fn touch(c: &mut SwitcherController, order: &[u64]) {
         for k in order.iter().rev() {
-            c.on_focus(Some(*k));
+            c.on_focus(Some(*k), &mut FakeUi::default());
         }
     }
 

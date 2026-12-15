@@ -355,9 +355,9 @@ impl AppHandler {
     }
 
     /// 焦点窗口变化：换了窗口时清空连按记录，并记为切换器的最近使用。
-    fn focus_changed(&mut self, key: Option<WindowKey>) {
+    fn focus_changed(&mut self, key: Option<WindowKey>, ui: &mut impl SwitcherUi) {
         self.session.repeat.focus_changed(key);
-        self.switcher.on_focus(key);
+        self.switcher.on_focus(key, ui);
     }
 
     /// 当前菜单内容。
@@ -488,7 +488,7 @@ impl Handler for AppHandler {
                         ctl,
                     )
                 }
-                Event::FocusChanged(key) => self.focus_changed(key),
+                Event::FocusChanged(key) => self.focus_changed(key, ctl),
                 Event::Reopen => {
                     log::info!("app: reopen");
                     if let Err(e) = self.open_settings(&RealSettingsOps, None) {
@@ -1293,7 +1293,9 @@ fn app_info(a: tabtile_platform::AppEntry) -> AppInfo {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fakes::{FakeHost, FakeOps, FakeSwitcherOps, default_binding_count, screen, win};
+    use crate::fakes::{
+        FakeHost, FakeOps, FakeSwitcherOps, FakeUi, default_binding_count, screen, win,
+    };
     use crate::state::hotkey_id;
     use tabtile_core::action::{Action, Command};
     use tabtile_platform::{HotkeyError, MenuItem, Rect};
@@ -1676,8 +1678,9 @@ mod tests {
         let mut h = handler(&[]);
         let id = hotkey_id(Command::Action(Action::LeftHalf));
         h.on_hotkey(&ops, Some(()), id);
-        h.focus_changed(Some(8));
-        h.focus_changed(Some(7));
+        let mut ui = FakeUi::default();
+        h.focus_changed(Some(8), &mut ui);
+        h.focus_changed(Some(7), &mut ui);
         h.on_hotkey(&ops, Some(()), id);
         assert_eq!(ops.calls.borrow().last().unwrap(), "set_frame(0,0,500,800)");
     }

@@ -8,19 +8,53 @@ use tabtile_core::config::Config;
 use tabtile_core::geometry::Display;
 use tabtile_core::i18n::{self, Label, Lang};
 use tabtile_core::switcher::{
-    ActionKey, AppId, Browser, Input, Item, ItemId, NavKey, Output, OverlayModel, PanelLayout,
-    Session, Snapshot, Style, TabOutput, TabRead, TabSession, TabStrip, TabsChrome, WindowRecord,
-    tabs_browser, tabs_layout, tabs_overlay_model,
+    ActionKey, AppId, Browser, ConfirmKind, Input, Item, ItemId, NavKey, Output, OverlayModel,
+    PanelLayout, QUIT_CONFIRM_MS, Session, Snapshot, Style, TabClose, TabOutput, TabRead,
+    TabSession, TabStrip, TabsChrome, WindowRecord, tabs_browser, tabs_layout, tabs_overlay_model,
 };
 use tabtile_platform::{Bitmap, TabClosedData, TabsReadData, WindowKey};
 
 use super::{
-    Active, SwitcherController, SwitcherOps, SwitcherUi, TAB_READ_MS, TIMER_NOTICE, TIMER_SHOW,
-    TIMER_TABS, log_items, pids,
+    Active, SwitcherController, SwitcherOps, SwitcherUi, TAB_READ_MS, TIMER_NOTICE,
+    TIMER_QUIT_PROMPT, TIMER_SHOW, TIMER_TAB_BUSY, TIMER_TABS, log_items, pids,
 };
 
 /// 回退与“部分标签页不可用”提示从首次真正显示起保留的时长（毫秒）。
 const NOTICE_MS: u32 = 2600;
+/// 关闭失败与“这一行不能在这里关闭”提示保留的时长（毫秒）。
+const CLOSE_NOTICE_MS: u32 = 3000;
+/// 发出关闭后这么久仍无结果才显示“正在关闭标签页…”（毫秒）。
+const BUSY_MS: u32 = 180;
+
+/// 底部临时提示：`ms` 为从首次真正显示起保留的时长，`due` 为截止时刻（首次显示时填）。
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Notice {
+    pub(super) label: Label,
+    pub(super) ms: u32,
+    pub(super) due: Option<u64>,
+}
+
+impl Notice {
+    /// 尚未显示、保留 `ms` 毫秒的提示。
+    pub(super) fn new(label: Label, ms: u32) -> Notice {
+        Notice {
+            label,
+            ms,
+            due: None,
+        }
+    }
+}
+
+/// 一帧重画的性质，决定是否推进 W 与导航键的按键时刻下限。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Frame {
+    /// 纯重画（补图标、提示到期、“正在关闭”、撤销确认、显示器移动）：下限不变。
+    Plain,
+    /// 操作对象或确认阶段首次可见（选中项改变、滚回可见、确认提示出现）：推进 W 的下限。
+    Target,
+    /// 关闭结果帧（关掉、已变化、没关掉）：同时推进 W 与 Enter、导航键的下限。
+    Result,
+}
 
 /// `on_open` 已算好的会话上下文，交给标签模式。
 pub(super) struct Opened {
@@ -97,8 +131,16 @@ struct TabList {
     first_row: usize,
     /// 用户用滚轮把选中项滚出了视口：排布暂不跟随选中项，改选后清除。
     scrolled_off: bool,
-    /// 底部临时提示与截止时刻（首次真正显示时填）。
-    notice: Option<(Label, Option<u64>)>,
+    /// W 的按键时刻下限：操作对象或确认阶段首次可见那一帧的可见时刻。
+    w_floor: u64,
+    /// Enter 与导航键的按键时刻下限：最近一个关闭结果帧的可见时刻。
+    result_floor: u64,
+    /// 关闭进行中、尚未显示“正在关闭”时，它该出现的时刻。
+    busy_at: Option<u64>,
+    /// 底部显示“正在关闭标签页…”。
+    busy: bool,
+    /// 底部临时提示（“已变化”不在这里，由会话是否要求重选推出）。
+    notice: Option<Notice>,
     /// 面板上沿（逻辑单位）：首次显示时算出，之后不动，显示器变化时清空重算。
     top: Option<f64>,
 }
@@ -142,15 +184,13 @@ pub(super) fn tabs_target(cfg: &Config, set: usize, snap: &Snapshot) -> Option<(
         .then(|| (browser, app.clone()))
 }
 
-/// 首次真正显示时给尚未计时的底部提示定截止（可见时刻 `visible` + 2600），并登记到期通知。
-pub(super) fn start_notice(
-    notice: &mut Option<(Label, Option<u64>)>,
-    visible: u64,
-    ui: &mut impl SwitcherUi,
-) {
-    if let Some((_, due @ None)) = notice {
-        *due = Some(visible + u64::from(NOTICE_MS));
-        ui.after(NOTICE_MS, TIMER_NOTICE);
+/// 首次真正显示时给尚未计时的底部提示定截止（可见时刻 `visible` 加它的保留时长），并登记到期通知。
+pub(super) fn start_notice(notice: &mut Option<Notice>, visible: u64, ui: &mut impl SwitcherUi) {
+    if let Some(n) = notice
+        && n.due.is_none()
+    {
+        n.due = Some(visible + u64::from(n.ms));
+        ui.after(n.ms, TIMER_NOTICE);
     }
 }
 
@@ -170,14 +210,19 @@ fn locate(t: &TabSession, g: usize) -> (WindowKey, usize) {
         .unwrap_or_default()
 }
 
-/// 本帧的标签列表内容（排布前；排布与绘制共用）。
+/// 本帧的标签列表内容（排布前；排布与绘制共用）。要求重选时底部为“标签页已变化”，重选后随之消失。
 fn list_model(c: &Ctx, l: &TabList) -> OverlayModel {
+    let notice = if l.tabs.needs_reselect() {
+        Some(i18n::TABS_CHANGED)
+    } else {
+        l.notice.map(|n| n.label)
+    };
     let chrome = TabsChrome {
         app: &c.app,
         browser: l.browser,
         show_hints: c.show_hints,
-        busy: false,
-        notice: l.notice.map(|(n, _)| n),
+        busy: l.busy,
+        notice,
         top: l.top,
     };
     tabs_overlay_model(&l.tabs, &chrome, &c.display, c.lang)
@@ -327,7 +372,7 @@ impl SwitcherController {
     }
 
     /// 标签模式下的会话输入。读取中：导航键与再次触发留待重放，Esc 结束，操作键丢弃，Enter 或松开（非保持打开）
-    /// 封存并立即结束捕获，封存后一切输入忽略。标签列表：交给标签会话（W 暂不处理）。
+    /// 封存并立即结束捕获，封存后一切输入忽略。标签列表：按按键时刻下限过滤 W、Enter 与导航键后交给标签会话。
     pub(super) fn tabs_input(
         &mut self,
         input: Input,
@@ -372,28 +417,48 @@ impl SwitcherController {
                 ui.end_session();
             }
             Phase::Tabs(l) => {
-                // W 关闭标签页尚未接入，先忽略。
-                if matches!(
-                    input,
-                    Input::Key {
-                        key: NavKey::Action(ActionKey::Close),
-                        ..
+                let mut at = 0;
+                if let Input::Key { key, now_ms, .. } = &input {
+                    at = *now_ms;
+                    match key {
+                        // W 只认显示之后、且不早于操作对象或确认阶段首次可见那一帧按下的；
+                        // 选中项不在当前视口里时这一次只把它滚回可见。
+                        NavKey::Action(ActionKey::Close) => {
+                            if !l.shown || at < l.w_floor {
+                                return;
+                            }
+                            let view = tabs_layout(&list_model(&t.ctx, l), l.first_row, None);
+                            if view
+                                .items
+                                .get(l.tabs.selected())
+                                .is_none_or(Option::is_none)
+                            {
+                                l.scrolled_off = false;
+                                self.show_tabs(ui, Frame::Target);
+                                return;
+                            }
+                        }
+                        NavKey::Escape | NavKey::Action(_) => {}
+                        // 关闭结果帧之前按下的 Enter 与导航键不交给会话（关闭中不缓存按键）。
+                        _ if at < l.result_floor => return,
+                        _ => {}
                     }
-                ) {
-                    return;
                 }
-                let before = l.tabs.selected();
+                let before = (l.tabs.selected(), l.tabs.confirm_deadline());
                 let outputs = l.tabs.input(input);
-                self.apply_tabs(outputs, before, ops, ui);
+                self.apply_tabs(outputs, before, at, ops, ui);
             }
         }
     }
 
-    /// 执行标签会话的输出：切换或关闭时结束会话；仍在时记录选中变化（并恢复跟随），需要时重画。
+    /// 执行标签会话的输出：切换或关闭浮层时结束会话；发出关闭时登记“正在关闭”，拒绝关闭时提示。会话仍在时
+    /// 按输入前的选中项与确认截止 `before` 判断改选（恢复跟随）与新登记的确认（登记到期通知），需要时重画。
+    /// `now` 为这次输入的按键时刻。
     fn apply_tabs(
         &mut self,
         outputs: Vec<TabOutput>,
-        before: usize,
+        before: (usize, Option<u64>),
+        now: u64,
         ops: &impl SwitcherOps,
         ui: &mut impl SwitcherUi,
     ) {
@@ -420,29 +485,49 @@ impl SwitcherController {
                     self.end(ui);
                     return;
                 }
-                // 关闭标签页尚未接入。
-                TabOutput::CloseTab(_) | TabOutput::CloseRefused => {}
+                TabOutput::CloseTab(target) => {
+                    log::info!("switcher: tab close {}:{}", at.0, at.1);
+                    ops.close_tab(id, browser, target);
+                    l.busy_at = Some(now + u64::from(BUSY_MS));
+                    ui.after(BUSY_MS, TIMER_TAB_BUSY);
+                }
+                TabOutput::CloseRefused => {
+                    log::info!("switcher: tab close refused {}:{}", at.0, at.1);
+                    l.notice = Some(Notice::new(i18n::TAB_CLOSE_UNAVAILABLE, CLOSE_NOTICE_MS));
+                    redraw = true;
+                }
             }
         }
-        let Some(TabsActive {
-            phase: Phase::Tabs(l),
-            ..
-        }) = self.tabs.as_mut()
-        else {
-            return;
-        };
         let selected = l.tabs.selected();
-        if selected != before {
+        let moved = selected != before.0;
+        if moved {
             l.scrolled_off = false;
             let (w, i) = locate(&l.tabs, selected);
             log::info!("switcher: tab selected {w}:{i}");
         }
+        let confirm = l.tabs.confirm_deadline();
+        let confirmed = confirm.is_some() && confirm != before.1;
+        if confirmed {
+            ui.after((QUIT_CONFIRM_MS + 10) as u32, TIMER_QUIT_PROMPT);
+            let kind = match l.tabs.confirm() {
+                Some(ConfirmKind::Active) => "active",
+                Some(ConfirmKind::WindowLast) => "window",
+                Some(ConfirmKind::Final) | None => "final",
+            };
+            log::info!("switcher: tab confirm {}:{} kind={kind}", at.0, at.1);
+        }
         if redraw && l.shown {
-            self.show_tabs(ui);
+            let frame = if moved || confirmed {
+                Frame::Target
+            } else {
+                Frame::Plain
+            };
+            self.show_tabs(ui, frame);
         }
     }
 
-    /// 标签模式下的定时器：读取截止（早到按剩余时间重登记）、标签列表的延迟显示与底部提示到期；其余忽略。
+    /// 标签模式下的定时器：读取截止（早到按剩余时间重登记）；标签列表的延迟显示、底部提示到期、“正在关闭”出现
+    /// 与关闭确认到期。其余忽略。
     pub(super) fn tabs_timer(
         &mut self,
         token: u32,
@@ -464,13 +549,13 @@ impl SwitcherController {
             (Phase::Tabs(l), TIMER_SHOW) if !l.shown => {
                 let due = t.ctx.at_ms + u64::from(t.ctx.delay);
                 if now_ms >= due {
-                    self.show_tabs(ui);
+                    self.show_tabs(ui, Frame::Target);
                 } else {
                     ui.after((due - now_ms) as u32, TIMER_SHOW);
                 }
             }
             (Phase::Tabs(l), TIMER_NOTICE) => {
-                let Some((_, Some(due))) = l.notice else {
+                let Some(Notice { due: Some(due), .. }) = l.notice else {
                     return;
                 };
                 if now_ms < due {
@@ -479,8 +564,32 @@ impl SwitcherController {
                 }
                 l.notice = None;
                 if l.shown {
-                    self.show_tabs(ui);
+                    self.show_tabs(ui, Frame::Plain);
                 }
+            }
+            // 只认仍在进行的关闭：上一次关闭留下的通知早到时按本次的剩余时间重登记。
+            (Phase::Tabs(l), TIMER_TAB_BUSY) => {
+                let Some(due) = l.busy_at.filter(|_| l.tabs.closing().is_some()) else {
+                    return;
+                };
+                if now_ms < due {
+                    ui.after((due - now_ms) as u32, TIMER_TAB_BUSY);
+                    return;
+                }
+                l.busy = true;
+                l.busy_at = None;
+                if l.shown {
+                    self.show_tabs(ui, Frame::Plain);
+                }
+            }
+            (Phase::Tabs(l), TIMER_QUIT_PROMPT) => {
+                let before = (l.tabs.selected(), l.tabs.confirm_deadline());
+                let outputs = l.tabs.input(Input::Tick { now_ms });
+                // 早到（上一会话残留）时确认仍在：按剩余时间重新登记。
+                if let Some(d) = l.tabs.confirm_deadline() {
+                    ui.after((d.saturating_sub(now_ms) + 10) as u32, TIMER_QUIT_PROMPT);
+                }
+                self.apply_tabs(outputs, before, now_ms, ops, ui);
             }
             _ => {}
         }
@@ -639,12 +748,16 @@ impl SwitcherController {
             shown: false,
             first_row: 0,
             scrolled_off: false,
-            notice: incomplete.then_some((i18n::TABS_PARTIAL, None)),
+            w_floor: 0,
+            result_floor: 0,
+            busy_at: None,
+            busy: false,
+            notice: incomplete.then(|| Notice::new(i18n::TABS_PARTIAL, NOTICE_MS)),
             top: None,
         });
         let due = t.ctx.at_ms + u64::from(t.ctx.delay);
         if now_ms >= due {
-            self.show_tabs(ui);
+            self.show_tabs(ui, Frame::Target);
         } else {
             ui.after((due - now_ms) as u32, TIMER_SHOW);
         }
@@ -698,7 +811,7 @@ impl SwitcherController {
             first_row: 0,
             capture: false,
             fallback: true,
-            notice: Some((i18n::TABS_UNAVAILABLE, None)),
+            notice: Some(Notice::new(i18n::TABS_UNAVAILABLE, NOTICE_MS)),
         };
         Self::arrange(&mut a, 0, true);
         let due = a.at_ms + u64::from(a.delay);
@@ -760,7 +873,7 @@ impl SwitcherController {
                 if moved {
                     l.top = None;
                     if l.shown {
-                        self.show_tabs(ui);
+                        self.show_tabs(ui, Frame::Plain);
                     }
                 }
             }
@@ -777,7 +890,8 @@ impl SwitcherController {
         self.tabs.as_ref().is_some_and(TabsActive::shown)
     }
 
-    /// 浮层滚轮 `rows` 行：滚动标签列表的视口并按选中项是否还可见更新跟随，视口变了且已显示时重画。
+    /// 浮层滚轮 `rows` 行：撤销确认，滚动标签列表的视口并按选中项是否还在视口里更新跟随；视口变了或撤销了确认、
+    /// 且已显示时重画（选中项滚回可见的那一帧推进 W 的下限）。
     pub(super) fn tabs_scroll(&mut self, rows: i32, ui: &mut impl SwitcherUi) {
         let Some(TabsActive {
             ctx,
@@ -787,20 +901,42 @@ impl SwitcherController {
         else {
             return;
         };
-        let before = l.first_row;
+        let cancelled = l.tabs.cancel_confirm();
+        let (before, was_off) = (l.first_row, l.scrolled_off);
         let (_, layout) = arrange_tabs(ctx, l, rows, false);
         l.scrolled_off = layout
             .items
             .get(l.tabs.selected())
             .is_none_or(Option::is_none);
-        if l.first_row != before && l.shown {
-            self.show_tabs(ui);
+        if l.shown && (l.first_row != before || cancelled) {
+            let frame = if was_off && !l.scrolled_off {
+                Frame::Target
+            } else {
+                Frame::Plain
+            };
+            self.show_tabs(ui, frame);
         }
     }
 
-    /// 显示或重画标签列表：先带上本帧的底部行再排布（跟随选中项），首次显示时定下面板上沿并写首帧日志，
-    /// 首次显示时给底部提示起算截止。
-    pub(super) fn show_tabs(&mut self, ui: &mut impl SwitcherUi) {
+    /// 焦点窗口变化：读取中（含已封存）只记下最近的前台窗口；标签列表下交给会话并撤销确认，撤销了就重画。
+    pub(super) fn tabs_focus(&mut self, key: Option<WindowKey>, ui: &mut impl SwitcherUi) {
+        let Some(t) = self.tabs.as_mut() else {
+            return;
+        };
+        match &mut t.phase {
+            Phase::Reading(r) => r.focus = key,
+            Phase::Tabs(l) => {
+                l.tabs.set_focus(key);
+                if l.tabs.cancel_confirm() && l.shown {
+                    self.show_tabs(ui, Frame::Plain);
+                }
+            }
+        }
+    }
+
+    /// 显示或重画标签列表：先带上本帧的底部行再排布（跟随选中项），首次显示时定下面板上沿并写首帧日志；
+    /// 给尚未计时的底部提示起算截止，按 `frame` 的性质（首帧总算操作对象可见）推进按键时刻下限。
+    pub(super) fn show_tabs(&mut self, ui: &mut impl SwitcherUi, frame: Frame) {
         let SwitcherController { tabs, icons, .. } = self;
         let Some(TabsActive {
             ctx,
@@ -832,6 +968,12 @@ impl SwitcherController {
             return;
         };
         start_notice(&mut l.notice, visible, ui);
+        if !l.shown || frame != Frame::Plain {
+            l.w_floor = visible;
+        }
+        if frame == Frame::Result {
+            l.result_floor = visible;
+        }
         if !l.shown {
             l.shown = true;
             let base = ctx.at_ms + u64::from(ctx.delay);
@@ -845,15 +987,61 @@ impl SwitcherController {
         }
     }
 
-    /// 关闭标签页的结果（尚未接入关闭，忽略）。
+    /// 关闭标签页的结果。只认本会话标签列表里进行中的那次关闭（否则无任何副作用）；去掉“正在关闭”，没关掉时提示
+    /// 3 秒，关掉或已变化时更新列表（已变化的提示由要求重选推出）。结果帧推进全部按键时刻下限；弹出确认框或判断
+    /// 不了时结束会话一次、让出输入，不激活窗口。
     pub fn on_tab_closed(
         &mut self,
         _cfg: &Config,
-        _data: TabClosedData,
+        data: TabClosedData,
         _now_ms: u64,
         _ops: &impl SwitcherOps,
-        _ui: &mut impl SwitcherUi,
+        ui: &mut impl SwitcherUi,
     ) {
+        let Some(TabsActive {
+            phase: Phase::Tabs(l),
+            ..
+        }) = self.tabs.as_mut().filter(|t| t.ctx.id == data.token)
+        else {
+            return;
+        };
+        if l.tabs.closing() != Some(data.target) {
+            return;
+        }
+        let (w, i) = (data.target.window, data.target.index);
+        let kind = match &data.result {
+            TabClose::Closed(_) => "closed",
+            TabClose::Changed(_) => "changed",
+            TabClose::Failed => "failed",
+            TabClose::Blocked => "blocked",
+            TabClose::Unsure => "unsure",
+        };
+        log::info!("switcher: tab close result {w}:{i} {kind}");
+        l.busy = false;
+        l.busy_at = None;
+        ui.cancel(TIMER_TAB_BUSY);
+        match &data.result {
+            TabClose::Failed => {
+                l.notice = Some(Notice::new(i18n::TAB_CLOSE_FAILED, CLOSE_NOTICE_MS));
+            }
+            TabClose::Closed(_) | TabClose::Changed(_) => l.notice = None,
+            TabClose::Blocked | TabClose::Unsure => {}
+        }
+        let before = l.tabs.selected();
+        let outputs = l.tabs.closed(&data.target, data.result);
+        if outputs.contains(&TabOutput::Close) {
+            self.end(ui);
+            return;
+        }
+        let selected = l.tabs.selected();
+        if selected != before {
+            l.scrolled_off = false;
+            let (w, i) = locate(&l.tabs, selected);
+            log::info!("switcher: tab selected {w}:{i}");
+        }
+        if outputs.contains(&TabOutput::Redraw) && l.shown {
+            self.show_tabs(ui, Frame::Result);
+        }
     }
 
     /// 平台核实已切到目标标签：没有会话时激活它所在的窗口（失败只记日志）；有会话时忽略，
@@ -874,12 +1062,14 @@ impl SwitcherController {
 mod tests {
     use super::*;
     use crate::fakes::{FakeSwitcherOps, FakeUi, display};
-    use crate::switcher::{TIMER_NOTICE, TIMER_SHOW, TIMER_TABS};
+    use crate::switcher::{
+        TIMER_NOTICE, TIMER_QUIT_PROMPT, TIMER_SHOW, TIMER_TAB_BUSY, TIMER_TABS,
+    };
     use tabtile_core::geometry::{Display, Rect};
-    use tabtile_core::i18n::{self, Lang};
+    use tabtile_core::i18n::{self, Label, Lang};
     use tabtile_core::switcher::{
         ActionKey, Browser, Exception, Input, NavKey, NoIntercept, OnRelease, ScreenScope,
-        Snapshot, Style, TabId, TabInfo, TabRead, WindowRecord,
+        Snapshot, Style, TabClose, TabId, TabInfo, TabLine, TabRead, TabTarget, WindowRecord,
     };
 
     /// 第三套：⌘`、当前应用、默认开着“显示浏览器标签页”。
@@ -1746,5 +1936,665 @@ mod tests {
         let m = ui.shown.last().expect("改选重画");
         assert_eq!(m.selected, 2);
         assert!(m.layout.as_ref().is_some_and(|l| l.items[2].is_some()));
+    }
+
+    // ---- 关闭标签页、提示与定时器、失焦 ----
+
+    /// 窗口 10 有标签 1（当前）、3、6，窗口 11 有标签 4（当前）、5；打开后选中 10 的后台页 3。
+    fn bg_reads() -> Vec<(WindowKey, TabRead)> {
+        vec![
+            (
+                10,
+                TabRead::Tabs(vec![tab(1, true), tab(3, false), tab(6, false)]),
+            ),
+            (11, TabRead::Tabs(vec![tab(4, true), tab(5, false)])),
+        ]
+    }
+
+    /// 选中 10 的后台页 3 时 W 发出的关闭目标。
+    fn bg_target() -> TabTarget {
+        tgt(10, 3, 1, 3, false)
+    }
+
+    fn tgt(window: WindowKey, id: u64, index: usize, count: usize, active: bool) -> TabTarget {
+        TabTarget {
+            window,
+            id: TabId(id),
+            index,
+            count,
+            active,
+        }
+    }
+
+    fn key_at(k: NavKey, at: u64) -> Input {
+        Input::Key {
+            key: k,
+            repeat: false,
+            now_ms: at,
+        }
+    }
+
+    fn w(at: u64) -> Input {
+        key_at(NavKey::Action(ActionKey::Close), at)
+    }
+
+    fn closes(ops: &FakeSwitcherOps) -> usize {
+        ops.calls()
+            .iter()
+            .filter(|c| c.starts_with("close_tab"))
+            .count()
+    }
+
+    fn prompt(ui: &FakeUi) -> Option<String> {
+        ui.shown.last().and_then(|m| m.prompt.clone())
+    }
+
+    fn text(l: Label) -> Option<String> {
+        Some(l.text(Lang::Zh).to_owned())
+    }
+
+    /// 打开并在 50 ms 读到 `reads`，标签列表已显示。
+    fn list_with(
+        cfg: &Config,
+        reads: Vec<(WindowKey, TabRead)>,
+        ops: &FakeSwitcherOps,
+        ui: &mut FakeUi,
+    ) -> SwitcherController {
+        let mut c = SwitcherController::new();
+        open(&mut c, cfg, 0, ops, ui);
+        c.on_tabs_read(cfg, data(1, reads), 50, ops, ui);
+        assert!(ui.shown.last().is_some_and(|m| m.tabs.is_some()));
+        c
+    }
+
+    fn result(
+        c: &mut SwitcherController,
+        target: TabTarget,
+        r: TabClose,
+        ops: &FakeSwitcherOps,
+        ui: &mut FakeUi,
+    ) {
+        c.on_tab_closed(
+            &cfg(),
+            TabClosedData {
+                token: 1,
+                target,
+                result: r,
+            },
+            0,
+            ops,
+            ui,
+        );
+    }
+
+    #[test]
+    fn w_before_shown_ignored() {
+        let cfg = cfg_delay(200);
+        let ops = ops_with(vec![chrome_snap()]);
+        let mut ui = FakeUi::default();
+        let mut c = SwitcherController::new();
+        open(&mut c, &cfg, 0, &ops, &mut ui);
+        c.on_tabs_read(&cfg, data(1, bg_reads()), 50, &ops, &mut ui);
+        c.on_input(&cfg, w(60), &ops, &mut ui);
+        assert_eq!(closes(&ops), 0);
+        c.on_timer(&cfg, TIMER_SHOW, 200, &ops, &mut ui);
+        c.on_input(&cfg, w(210), &ops, &mut ui);
+        assert_eq!(ops.calls(), vec!["close_tab(10,3)"]);
+    }
+
+    #[test]
+    fn w_pressed_before_visible_frame_ignored() {
+        let ops = ops_with(vec![chrome_snap()]);
+        let mut ui = FakeUi::default();
+        ui.push_frame_time(100);
+        let mut c = list_with(&cfg(), bg_reads(), &ops, &mut ui);
+        c.on_input(&cfg(), w(90), &ops, &mut ui);
+        assert_eq!(closes(&ops), 0);
+        c.on_input(&cfg(), w(110), &ops, &mut ui);
+        assert_eq!(closes(&ops), 1);
+    }
+
+    #[test]
+    fn second_w_before_confirm_frame_ignored() {
+        let ops = ops_with(vec![chrome_snap()]);
+        let mut ui = FakeUi::default();
+        let mut c = list_with(&cfg(), bg_reads(), &ops, &mut ui);
+        c.on_input(&cfg(), key_at(NavKey::Prev, 10), &ops, &mut ui);
+        ui.push_frame_time(300);
+        c.on_input(&cfg(), w(200), &ops, &mut ui);
+        assert_eq!(prompt(&ui), text(i18n::CONFIRM_ACTIVE_TAB));
+        c.on_input(&cfg(), w(295), &ops, &mut ui);
+        assert_eq!(closes(&ops), 0);
+        assert_eq!(prompt(&ui), text(i18n::CONFIRM_ACTIVE_TAB));
+        c.on_input(&cfg(), w(305), &ops, &mut ui);
+        assert_eq!(ops.calls(), vec!["close_tab(10,1)"]);
+    }
+
+    #[test]
+    fn w_pressed_while_closing_dequeued_after_result_ignored() {
+        let ops = ops_with(vec![chrome_snap()]);
+        let mut ui = FakeUi::default();
+        let mut c = list_with(&cfg(), bg_reads(), &ops, &mut ui);
+        c.on_input(&cfg(), w(100), &ops, &mut ui);
+        assert_eq!(closes(&ops), 1);
+        ui.push_frame_time(420);
+        let after = TabRead::Tabs(vec![tab(1, true), tab(6, false)]);
+        result(&mut c, bg_target(), TabClose::Closed(after), &ops, &mut ui);
+        c.on_input(&cfg(), w(400), &ops, &mut ui);
+        assert_eq!(closes(&ops), 1, "{:?}", ops.calls());
+        c.on_input(&cfg(), w(430), &ops, &mut ui);
+        assert_eq!(ops.calls(), vec!["close_tab(10,3)", "close_tab(10,6)"]);
+    }
+
+    #[test]
+    fn enter_pressed_while_closing_dequeued_after_result_ignored() {
+        let mut cfg = cfg();
+        cfg.switcher.sets[SET].on_release = OnRelease::KeepOpen;
+        let ops = ops_with(vec![snap_with(vec![win(10, 0), win(11, 0), win(12, 0)])]);
+        let mut ui = FakeUi::default();
+        let reads = vec![
+            (10, TabRead::Tabs(vec![tab(1, true), tab(2, false)])),
+            (11, TabRead::Tabs(vec![tab(3, true)])),
+            (12, TabRead::Tabs(vec![tab(4, true), tab(5, false)])),
+        ];
+        let mut c = list_with(&cfg, reads, &ops, &mut ui);
+        c.on_input(&cfg, key_at(NavKey::Next, 10), &ops, &mut ui);
+        c.on_input(&cfg, w(100), &ops, &mut ui);
+        c.on_input(&cfg, w(200), &ops, &mut ui);
+        assert_eq!(ops.calls(), vec!["close_tab(11,3)"]);
+        ui.push_frame_time(420);
+        result(
+            &mut c,
+            tgt(11, 3, 0, 1, true),
+            TabClose::Closed(TabRead::Gone),
+            &ops,
+            &mut ui,
+        );
+        c.on_input(&cfg, key_at(NavKey::Enter, 400), &ops, &mut ui);
+        assert_eq!(ops.calls(), vec!["close_tab(11,3)"]);
+        assert!(c.is_active());
+        c.on_input(&cfg, key_at(NavKey::Enter, 500), &ops, &mut ui);
+        assert_eq!(
+            ops.calls(),
+            vec!["close_tab(11,3)", "switch_tab(12,4,false)"]
+        );
+    }
+
+    #[test]
+    fn nav_before_changed_frame_does_not_unlock() {
+        let ops = ops_with(vec![chrome_snap()]);
+        let mut ui = FakeUi::default();
+        let mut c = list_with(&cfg(), bg_reads(), &ops, &mut ui);
+        c.on_input(&cfg(), w(100), &ops, &mut ui);
+        assert_eq!(closes(&ops), 1);
+        ui.push_frame_time(420);
+        let fresh = TabRead::Tabs(vec![tab(1, true), tab(3, false), tab(7, false)]);
+        result(&mut c, bg_target(), TabClose::Changed(fresh), &ops, &mut ui);
+        assert_eq!(prompt(&ui), text(i18n::TABS_CHANGED));
+        c.on_input(&cfg(), key_at(NavKey::Next, 400), &ops, &mut ui);
+        c.on_input(&cfg(), w(450), &ops, &mut ui);
+        assert_eq!(closes(&ops), 1);
+        assert_eq!(prompt(&ui), text(i18n::TABS_CHANGED));
+        c.on_input(&cfg(), key_at(NavKey::Next, 500), &ops, &mut ui);
+        assert_eq!(prompt(&ui), None);
+        c.on_input(&cfg(), w(510), &ops, &mut ui);
+        assert_eq!(ops.calls(), vec!["close_tab(10,3)", "close_tab(10,7)"]);
+    }
+
+    #[test]
+    fn queued_w_after_failed_result_ignored() {
+        let ops = ops_with(vec![chrome_snap()]);
+        let mut ui = FakeUi::default();
+        let mut c = list_with(&cfg(), bg_reads(), &ops, &mut ui);
+        c.on_input(&cfg(), w(100), &ops, &mut ui);
+        ui.push_frame_time(420);
+        result(&mut c, bg_target(), TabClose::Failed, &ops, &mut ui);
+        c.on_input(&cfg(), w(400), &ops, &mut ui);
+        assert_eq!(closes(&ops), 1);
+        c.on_input(&cfg(), w(500), &ops, &mut ui);
+        assert_eq!(closes(&ops), 2);
+    }
+
+    #[test]
+    fn confirm_prompt_keeps_selected_visible_when_hints_off() {
+        let mut cfg = cfg();
+        cfg.switcher.sets[SET].show_hints = false;
+        let ops = ops_with(vec![snap_with(vec![win(10, 0)])]);
+        let frame = Rect {
+            x: 0,
+            y: 0,
+            w: 1000,
+            h: 1000,
+        };
+        *ops.displays.borrow_mut() = vec![Display {
+            id: 0,
+            frame,
+            work: frame,
+            scale: 1.0,
+        }];
+        let mut ui = FakeUi::default();
+        let many: Vec<TabInfo> = (1..=17).map(|i| tab(i, i == 17)).collect();
+        let mut c = list_with(&cfg, vec![(10, TabRead::Tabs(many))], &ops, &mut ui);
+        c.on_input(&cfg, key_at(NavKey::Prev, 10), &ops, &mut ui);
+        assert_eq!(ui.shown.last().map(|m| m.selected), Some(16));
+        c.on_input(&cfg, w(20), &ops, &mut ui);
+        let m = ui.shown.last().expect("确认提示帧");
+        assert_eq!(m.prompt, text(i18n::CONFIRM_ACTIVE_TAB));
+        let l = m.layout.as_ref().expect("有排布");
+        assert_eq!(l.first_row, 1);
+        assert!(l.items[16].is_some());
+        c.on_input(&cfg, w(30), &ops, &mut ui);
+        assert_eq!(ops.calls(), vec!["close_tab(10,17)"]);
+    }
+
+    #[test]
+    fn w_background_tab_requests_close() {
+        let ops = ops_with(vec![chrome_snap()]);
+        let mut ui = FakeUi::default();
+        let mut c = list_with(&cfg(), bg_reads(), &ops, &mut ui);
+        c.on_input(&cfg(), w(100), &ops, &mut ui);
+        assert_eq!(ops.calls(), vec!["close_tab(10,3)"]);
+        assert!(has(&ui, "after(180,5)"), "{:?}", ui.calls);
+    }
+
+    #[test]
+    fn w_refused_shows_unavailable_notice() {
+        let unknown = |id| TabInfo {
+            id: TabId(id),
+            title: format!("p{id}"),
+            active: None,
+        };
+        let entry = TabInfo {
+            id: TabId(9),
+            title: String::new(),
+            active: None,
+        };
+        for read in [
+            TabRead::Tabs(vec![unknown(1), unknown(2)]),
+            TabRead::Window(entry),
+        ] {
+            let ops = ops_with(vec![snap_with(vec![win(10, 0)])]);
+            let mut ui = FakeUi::default();
+            let mut c = list_with(&cfg(), vec![(10, read)], &ops, &mut ui);
+            c.on_input(&cfg(), w(100), &ops, &mut ui);
+            assert_eq!(closes(&ops), 0);
+            assert_eq!(prompt(&ui), text(i18n::TAB_CLOSE_UNAVAILABLE));
+            assert!(has(&ui, "after(3000,6)"), "{:?}", ui.calls);
+        }
+    }
+
+    #[test]
+    fn w_after_icon_redraw_accepted() {
+        let ops = ops_with(vec![chrome_snap()]);
+        let mut ui = FakeUi::default();
+        ui.push_frame_time(100);
+        let mut c = list_with(&cfg(), bg_reads(), &ops, &mut ui);
+        ui.push_frame_time(130);
+        c.on_icons(ops.batch(&[chrome()], &[chrome()]), &ops, &mut ui);
+        assert_eq!(ui.shown.len(), 2);
+        c.on_input(&cfg(), w(120), &ops, &mut ui);
+        assert_eq!(ops.calls(), vec!["close_tab(10,3)"]);
+    }
+
+    #[test]
+    fn second_w_after_icon_redraw_confirms() {
+        let ops = ops_with(vec![chrome_snap()]);
+        let mut ui = FakeUi::default();
+        let mut c = list_with(&cfg(), bg_reads(), &ops, &mut ui);
+        c.on_input(&cfg(), key_at(NavKey::Prev, 10), &ops, &mut ui);
+        ui.push_frame_time(300);
+        c.on_input(&cfg(), w(200), &ops, &mut ui);
+        ui.push_frame_time(320);
+        c.on_icons(ops.batch(&[chrome()], &[chrome()]), &ops, &mut ui);
+        assert_eq!(prompt(&ui), text(i18n::CONFIRM_ACTIVE_TAB));
+        c.on_input(&cfg(), w(310), &ops, &mut ui);
+        assert_eq!(ops.calls(), vec!["close_tab(10,1)"]);
+    }
+
+    #[test]
+    fn busy_prompt_after_180ms() {
+        let ops = ops_with(vec![chrome_snap()]);
+        let mut ui = FakeUi::default();
+        let mut c = list_with(&cfg(), bg_reads(), &ops, &mut ui);
+        c.on_input(&cfg(), w(1000), &ops, &mut ui);
+        c.on_timer(&cfg(), TIMER_TAB_BUSY, 1179, &ops, &mut ui);
+        assert!(has(&ui, "after(1,5)"), "{:?}", ui.calls);
+        assert_eq!(prompt(&ui), None);
+        c.on_timer(&cfg(), TIMER_TAB_BUSY, 1180, &ops, &mut ui);
+        assert_eq!(prompt(&ui).as_deref(), Some("正在关闭标签页…"));
+    }
+
+    #[test]
+    fn stale_busy_timer_ignored() {
+        let ops = ops_with(vec![chrome_snap()]);
+        let mut ui = FakeUi::default();
+        let mut c = list_with(&cfg(), bg_reads(), &ops, &mut ui);
+        c.on_input(&cfg(), w(100), &ops, &mut ui);
+        result(&mut c, bg_target(), TabClose::Failed, &ops, &mut ui);
+        c.on_input(&cfg(), w(1000), &ops, &mut ui);
+        assert_eq!(closes(&ops), 2);
+        let before = (prompt(&ui), ui.shown.len());
+        c.on_timer(&cfg(), TIMER_TAB_BUSY, 300, &ops, &mut ui);
+        assert_eq!((prompt(&ui), ui.shown.len()), before);
+        assert!(has(&ui, "after(880,5)"), "{:?}", ui.calls);
+    }
+
+    #[test]
+    fn closed_result_updates_list_and_cancels_busy() {
+        let ops = ops_with(vec![chrome_snap()]);
+        let mut ui = FakeUi::default();
+        let reads = vec![
+            (
+                10,
+                TabRead::Tabs(vec![
+                    tab(1, true),
+                    tab(2, false),
+                    tab(3, false),
+                    tab(4, false),
+                ]),
+            ),
+            (11, TabRead::Tabs(vec![tab(5, true), tab(6, false)])),
+        ];
+        let mut c = list_with(&cfg(), reads, &ops, &mut ui);
+        c.on_input(&cfg(), key_at(NavKey::Next, 10), &ops, &mut ui);
+        c.on_input(&cfg(), w(100), &ops, &mut ui);
+        assert_eq!(ops.calls(), vec!["close_tab(10,3)"]);
+        let after = TabRead::Tabs(vec![tab(1, true), tab(2, false), tab(4, false)]);
+        result(
+            &mut c,
+            tgt(10, 3, 2, 4, false),
+            TabClose::Closed(after),
+            &ops,
+            &mut ui,
+        );
+        let m = ui.shown.last().expect("结果重画");
+        let v = m.tabs.as_ref().expect("标签列表");
+        assert_eq!(v.position, "3 / 5");
+        match &v.lines[0] {
+            TabLine::Section { count, .. } => assert_eq!(count, "3 个标签页"),
+            other => panic!("首行应为段头：{other:?}"),
+        }
+        assert!(has(&ui, "cancel(5)"), "{:?}", ui.calls);
+    }
+
+    #[test]
+    fn failed_result_shows_notice_for_3s() {
+        let ops = ops_with(vec![chrome_snap()]);
+        let mut ui = FakeUi::default();
+        let mut c = list_with(&cfg(), bg_reads(), &ops, &mut ui);
+        c.on_input(&cfg(), w(100), &ops, &mut ui);
+        ui.push_frame_time(500);
+        result(&mut c, bg_target(), TabClose::Failed, &ops, &mut ui);
+        assert_eq!(prompt(&ui), text(i18n::TAB_CLOSE_FAILED));
+        assert!(has(&ui, "after(3000,6)"), "{:?}", ui.calls);
+        c.on_timer(&cfg(), TIMER_NOTICE, 3499, &ops, &mut ui);
+        assert!(has(&ui, "after(1,6)"), "{:?}", ui.calls);
+        c.on_timer(&cfg(), TIMER_NOTICE, 3500, &ops, &mut ui);
+        assert_eq!(prompt(&ui), None);
+    }
+
+    #[test]
+    fn changed_result_notice_until_reselect() {
+        let ops = ops_with(vec![chrome_snap()]);
+        let mut ui = FakeUi::default();
+        let mut c = list_with(&cfg(), bg_reads(), &ops, &mut ui);
+        c.on_input(&cfg(), w(100), &ops, &mut ui);
+        let fresh = TabRead::Tabs(vec![tab(1, true), tab(3, false), tab(7, false)]);
+        result(&mut c, bg_target(), TabClose::Changed(fresh), &ops, &mut ui);
+        assert_eq!(prompt(&ui), text(i18n::TABS_CHANGED));
+        // 没有截止：补图标重画与到期通知都不让它消失，也不登记到期。
+        c.on_icons(ops.batch(&[chrome()], &[chrome()]), &ops, &mut ui);
+        c.on_timer(&cfg(), TIMER_NOTICE, 10_000, &ops, &mut ui);
+        assert_eq!(prompt(&ui), text(i18n::TABS_CHANGED));
+        assert!(
+            !ui.calls
+                .iter()
+                .any(|c| c.starts_with("after(") && c.ends_with(",6)")),
+            "{:?}",
+            ui.calls
+        );
+        c.on_input(&cfg(), key_at(NavKey::Next, 500), &ops, &mut ui);
+        assert_eq!(prompt(&ui), None);
+    }
+
+    #[test]
+    fn blocked_result_yields_without_activate() {
+        let ops = ops_with(vec![chrome_snap()]);
+        let mut ui = FakeUi::default();
+        let mut c = list_with(&cfg(), bg_reads(), &ops, &mut ui);
+        c.on_input(&cfg(), w(100), &ops, &mut ui);
+        let shown = ui.shown.len();
+        result(&mut c, bg_target(), TabClose::Blocked, &ops, &mut ui);
+        assert_eq!(count(&ui, "end"), 1);
+        assert_eq!(ops.calls(), vec!["close_tab(10,3)"]);
+        assert_eq!(ui.shown.len(), shown);
+        assert!(!c.is_active());
+    }
+
+    #[test]
+    fn unsure_result_yields_without_activate() {
+        let ops = ops_with(vec![chrome_snap()]);
+        let mut ui = FakeUi::default();
+        let mut c = list_with(&cfg(), bg_reads(), &ops, &mut ui);
+        c.on_input(&cfg(), w(100), &ops, &mut ui);
+        result(&mut c, bg_target(), TabClose::Unsure, &ops, &mut ui);
+        assert_eq!(count(&ui, "end"), 1);
+        assert_eq!(ops.calls(), vec!["close_tab(10,3)"]);
+        assert!(has(&ui, "hide"));
+    }
+
+    #[test]
+    fn result_for_other_target_has_no_side_effects() {
+        let ops = ops_with(vec![chrome_snap()]);
+        let mut ui = FakeUi::default();
+        let mut c = list_with(&cfg(), bg_reads(), &ops, &mut ui);
+        c.on_input(&cfg(), w(100), &ops, &mut ui);
+        assert_eq!(closes(&ops), 1);
+        let before = (ui.calls.clone(), ui.shown.len());
+        result(
+            &mut c,
+            tgt(10, 99, 1, 3, false),
+            TabClose::Failed,
+            &ops,
+            &mut ui,
+        );
+        assert_eq!((ui.calls.clone(), ui.shown.len()), before);
+        result(&mut c, bg_target(), TabClose::Failed, &ops, &mut ui);
+        assert!(has(&ui, "cancel(5)"));
+    }
+
+    #[test]
+    fn confirm_prompt_and_expiry() {
+        let ops = ops_with(vec![chrome_snap()]);
+        let mut ui = FakeUi::default();
+        let mut c = list_with(&cfg(), bg_reads(), &ops, &mut ui);
+        c.on_input(&cfg(), key_at(NavKey::Prev, 10), &ops, &mut ui);
+        c.on_input(&cfg(), w(100), &ops, &mut ui);
+        assert_eq!(prompt(&ui).as_deref(), Some("再按 W 关闭当前标签页"));
+        assert!(has(&ui, "after(1510,2)"), "{:?}", ui.calls);
+        c.on_timer(&cfg(), TIMER_QUIT_PROMPT, 1599, &ops, &mut ui);
+        assert!(prompt(&ui).is_some());
+        assert!(has(&ui, "after(11,2)"), "{:?}", ui.calls);
+        c.on_timer(&cfg(), TIMER_QUIT_PROMPT, 1600, &ops, &mut ui);
+        assert_eq!(prompt(&ui), None);
+    }
+
+    #[test]
+    fn w_when_selected_scrolled_out_only_scrolls() {
+        let ops = ops_with(vec![snap_with(vec![win(10, 0)])]);
+        let mut ui = FakeUi::default();
+        let many: Vec<TabInfo> = (1..=40).map(|i| tab(i, i == 1)).collect();
+        let mut c = list_with(&cfg(), vec![(10, TabRead::Tabs(many))], &ops, &mut ui);
+        let row = |ui: &FakeUi| {
+            ui.shown
+                .last()
+                .and_then(|m| m.layout.as_ref())
+                .map(|l| (l.first_row, l.items[1].is_some()))
+        };
+        c.on_scroll(20, &mut ui);
+        assert_eq!(row(&ui), Some((20, false)));
+        c.on_icons(ops.batch(&[chrome()], &[chrome()]), &ops, &mut ui);
+        assert_eq!(row(&ui), Some((20, false)));
+        c.on_input(&cfg(), w(100), &ops, &mut ui);
+        assert_eq!(closes(&ops), 0);
+        assert_eq!(prompt(&ui), None);
+        assert!(row(&ui).is_some_and(|(first, seen)| first <= 1 && seen));
+        c.on_input(&cfg(), w(200), &ops, &mut ui);
+        assert_eq!(ops.calls(), vec!["close_tab(10,2)"]);
+    }
+
+    #[test]
+    fn scroll_clears_confirm() {
+        let ops = ops_with(vec![chrome_snap()]);
+        let mut ui = FakeUi::default();
+        let mut c = list_with(&cfg(), bg_reads(), &ops, &mut ui);
+        c.on_input(&cfg(), key_at(NavKey::Prev, 10), &ops, &mut ui);
+        c.on_input(&cfg(), w(100), &ops, &mut ui);
+        assert!(prompt(&ui).is_some());
+        c.on_scroll(1, &mut ui);
+        assert_eq!(prompt(&ui), None);
+        c.on_input(&cfg(), w(200), &ops, &mut ui);
+        assert_eq!(closes(&ops), 0, "撤销后第一次 W 重新确认");
+    }
+
+    #[test]
+    fn focus_change_clears_confirm_and_redraws() {
+        let ops = ops_with(vec![chrome_snap()]);
+        let mut ui = FakeUi::default();
+        let mut c = list_with(&cfg(), bg_reads(), &ops, &mut ui);
+        c.on_input(&cfg(), key_at(NavKey::Prev, 10), &ops, &mut ui);
+        c.on_input(&cfg(), w(100), &ops, &mut ui);
+        assert!(prompt(&ui).is_some());
+        c.on_focus(Some(11), &mut ui);
+        assert_eq!(prompt(&ui), None);
+    }
+
+    #[test]
+    fn focus_moved_during_read_then_confirm_original_switches() {
+        let mut cfg = cfg();
+        cfg.switcher.sets[SET].on_release = OnRelease::KeepOpen;
+        let entry = TabInfo {
+            id: TabId(9),
+            title: String::new(),
+            active: None,
+        };
+        let entry_reads = || {
+            vec![
+                (10, TabRead::Window(entry.clone())),
+                (11, TabRead::Tabs(vec![tab(4, true), tab(5, false)])),
+            ]
+        };
+        // (读取前焦点换到 11, 读取结果, 期望)
+        let cases = [
+            (true, bg_reads(), vec!["switch_tab(10,1,false)"]),
+            (true, entry_reads(), vec!["activate(Window(10))"]),
+            (false, bg_reads(), vec![]),
+        ];
+        for (moved, reads, want) in cases {
+            let ops = ops_with(vec![chrome_snap()]);
+            let mut ui = FakeUi::default();
+            let mut c = SwitcherController::new();
+            open(&mut c, &cfg, 0, &ops, &mut ui);
+            if moved {
+                c.on_focus(Some(11), &mut ui);
+            }
+            c.on_tabs_read(&cfg, data(1, reads), 50, &ops, &mut ui);
+            c.on_input(&cfg, key_at(NavKey::Prev, 60), &ops, &mut ui);
+            assert_eq!(ui.shown.last().map(|m| m.selected), Some(0));
+            c.on_input(&cfg, key_at(NavKey::Enter, 70), &ops, &mut ui);
+            assert_eq!(ops.calls(), want, "moved={moved}");
+        }
+    }
+
+    #[test]
+    fn focus_moved_then_confirm_original_active_switches() {
+        let ops = ops_with(vec![chrome_snap()]);
+        let mut ui = FakeUi::default();
+        let mut c = list_with(&cfg(), reads(), &ops, &mut ui);
+        c.on_input(&cfg(), key_at(NavKey::Next, 10), &ops, &mut ui);
+        c.on_input(&cfg(), key_at(NavKey::Next, 20), &ops, &mut ui);
+        c.on_input(&cfg(), w(100), &ops, &mut ui);
+        assert_eq!(ops.calls(), vec!["close_tab(11,4)"]);
+        let after = TabRead::Tabs(vec![tab(3, true)]);
+        result(
+            &mut c,
+            tgt(11, 4, 1, 2, false),
+            TabClose::Closed(after),
+            &ops,
+            &mut ui,
+        );
+        c.on_focus(Some(11), &mut ui);
+        c.on_input(&cfg(), key_at(NavKey::Prev, 200), &ops, &mut ui);
+        c.on_input(&cfg(), key_at(NavKey::Prev, 210), &ops, &mut ui);
+        assert_eq!(ui.shown.last().map(|m| m.selected), Some(0));
+        c.on_input(&cfg(), key_at(NavKey::Enter, 220), &ops, &mut ui);
+        assert_eq!(
+            ops.calls(),
+            vec!["close_tab(11,4)", "switch_tab(10,1,false)"]
+        );
+    }
+
+    #[test]
+    fn last_tab_closed_ends_session() {
+        let ops = ops_with(vec![snap_with(vec![win(10, 0)])]);
+        let mut ui = FakeUi::default();
+        let mut c = list_with(
+            &cfg(),
+            vec![(10, TabRead::Tabs(vec![tab(1, true)]))],
+            &ops,
+            &mut ui,
+        );
+        c.on_input(&cfg(), w(100), &ops, &mut ui);
+        c.on_input(&cfg(), w(200), &ops, &mut ui);
+        assert_eq!(ops.calls(), vec!["close_tab(10,1)"]);
+        result(
+            &mut c,
+            tgt(10, 1, 0, 1, true),
+            TabClose::Closed(TabRead::Gone),
+            &ops,
+            &mut ui,
+        );
+        assert!(has(&ui, "hide") && has(&ui, "end"), "{:?}", ui.calls);
+        assert!(!c.is_active());
+    }
+
+    #[test]
+    fn release_while_closing_ends_without_switch() {
+        let ops = ops_with(vec![chrome_snap()]);
+        let mut ui = FakeUi::default();
+        let mut c = list_with(&cfg(), bg_reads(), &ops, &mut ui);
+        c.on_input(&cfg(), w(100), &ops, &mut ui);
+        assert_eq!(closes(&ops), 1);
+        c.on_input(&cfg(), Input::HoldReleased, &ops, &mut ui);
+        assert_eq!(ops.calls(), vec!["close_tab(10,3)"]);
+        assert_eq!(count(&ui, "end"), 1);
+        assert!(!c.is_active());
+    }
+
+    #[test]
+    fn late_close_result_after_end_ignored() {
+        let ops = ops_with(vec![chrome_snap()]);
+        let mut ui = FakeUi::default();
+        let mut c = list_with(&cfg(), bg_reads(), &ops, &mut ui);
+        c.on_input(&cfg(), w(100), &ops, &mut ui);
+        assert_eq!(closes(&ops), 1);
+        c.on_input(&cfg(), key(NavKey::Escape), &ops, &mut ui);
+        assert!(!c.is_active());
+        let before = (ui.calls.clone(), ui.shown.len());
+        result(&mut c, bg_target(), TabClose::Failed, &ops, &mut ui);
+        assert_eq!((ui.calls.clone(), ui.shown.len()), before);
+        assert_eq!(ops.calls(), vec!["close_tab(10,3)"]);
+    }
+
+    #[test]
+    fn windows_changed_keeps_tab_list() {
+        let ops = ops_with(vec![chrome_snap()]);
+        let mut ui = FakeUi::default();
+        let mut c = list_with(&cfg(), bg_reads(), &ops, &mut ui);
+        c.on_windows_changed(&cfg(), &ops, &mut ui);
+        assert!(c.is_active());
+        assert_eq!(count(&ui, "end"), 0);
+        c.on_input(&cfg(), w(100), &ops, &mut ui);
+        assert_eq!(ops.calls(), vec!["close_tab(10,3)"]);
     }
 }
