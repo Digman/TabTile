@@ -2458,13 +2458,13 @@ pub(crate) fn tab_app(name: Option<&str>) -> Option<TabApp> {
     })
 }
 
-/// 浏览器正在运行的进程号。
-fn bundle_pid(bundle: &'static str) -> Option<i32> {
+/// 浏览器正在运行的全部进程号（独立用户目录的测试实例与用户自己的实例共用同一应用标识）。
+fn bundle_pids(bundle: &'static str) -> Vec<i32> {
     on_main(move |_| {
         NSRunningApplication::runningApplicationsWithBundleIdentifier(&NSString::from_str(bundle))
             .iter()
             .map(|a| a.processIdentifier())
-            .next()
+            .collect()
     })
 }
 
@@ -2477,11 +2477,12 @@ fn browser_windows(pid: i32) -> Vec<(u64, String)> {
         .collect()
 }
 
-/// 浏览器当前的全部窗口键（没运行时为空）。
+/// 浏览器全部实例当前的窗口键（没运行时为空）。
 pub(crate) fn known_windows(app: TabApp) -> Vec<u64> {
-    bundle_pid(app.bundle)
-        .map(|pid| browser_windows(pid).into_iter().map(|(k, _)| k).collect())
-        .unwrap_or_default()
+    bundle_pids(app.bundle)
+        .into_iter()
+        .flat_map(|pid| browser_windows(pid).into_iter().map(|(k, _)| k))
+        .collect()
 }
 
 /// 用 `open` 打开测试页后，等浏览器出现一个不在 `known` 里、标题满足 `want` 的新窗口（10 秒），返回进程号与窗口键。
@@ -2501,7 +2502,7 @@ fn open_tab_window(
 fn wait_new_window(app: TabApp, known: &[u64], want: impl Fn(&str) -> bool) -> Option<(i32, u64)> {
     let mut found = None;
     harness::wait_until(Duration::from_secs(10), || {
-        found = bundle_pid(app.bundle).and_then(|pid| {
+        found = bundle_pids(app.bundle).into_iter().find_map(|pid| {
             browser_windows(pid)
                 .into_iter()
                 .find(|(k, t)| !known.contains(k) && want(t))
@@ -2512,12 +2513,19 @@ fn wait_new_window(app: TabApp, known: &[u64], want: impl Fn(&str) -> bool) -> O
     found
 }
 
-/// Chrome、Edge 新开一个测试窗口的 `open` 参数（总是新窗口）。
+/// Chrome、Edge 新开一个测试窗口的 `open` 参数：用测试页目录下的独立用户数据目录（与用户自己的浏览器实例互不
+/// 影响），总是新窗口。
 fn chromium_args(app: TabApp, pages: &[&str]) -> Vec<String> {
     let mut args = vec![
         "-na".to_owned(),
         app.name.to_owned(),
         "--args".to_owned(),
+        format!(
+            "--user-data-dir={}",
+            crate::tab_smoke::pages_dir().join(app.profile).display()
+        ),
+        "--no-first-run".to_owned(),
+        "--no-default-browser-check".to_owned(),
         "--new-window".to_owned(),
     ];
     args.extend(pages.iter().map(|p| tab_url(p)));
@@ -2656,27 +2664,16 @@ pub(crate) fn open_test_window(app: TabApp, pages: &[&str]) -> Option<(u32, u64)
         a
     };
     let found = if app.browser != Browser::Safari {
-        let mut args = vec![
-            "-na".to_owned(),
-            app.name.to_owned(),
-            "--args".to_owned(),
-            format!(
-                "--user-data-dir={}",
-                crate::tab_smoke::pages_dir().join(app.profile).display()
-            ),
-            "--no-first-run".to_owned(),
-            "--no-default-browser-check".to_owned(),
-            "--new-window".to_owned(),
-        ];
-        args.extend(pages.iter().map(|p| tab_url(p)));
-        open_tab_window(app, &args, &known, |t| t.starts_with(first))
+        open_tab_window(app, &chromium_args(app, pages), &known, |t| {
+            t.starts_with(first)
+        })
     } else if known.is_empty() {
         // Safari 把这些文件开成同一窗口的标签，窗口标题是当前标签（通常是最后一页），按任一测试页认领。
         open_tab_window(app, &files(pages), &known, |t| {
             pages.iter().any(|p| t.starts_with(p))
         })
     } else {
-        let pid = bundle_pid(app.bundle)?;
+        let pid = *bundle_pids(app.bundle).first()?;
         if !safari_new_window(pid) {
             return None;
         }

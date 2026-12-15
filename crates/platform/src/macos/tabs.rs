@@ -15,7 +15,7 @@ use objc2_core_foundation::{CFArray, CFBoolean, CFNumber, CFRetained, CFString, 
 use tabtile_core::repeat::WindowKey;
 use tabtile_core::switcher::{
     Browser, DialogCheck, MEMORY_LABELS, TabClose, TabInfo, TabRead, TabRef, TabTable, TabTarget,
-    checked, clean_tab_title, close_outcome, close_step, preflight, switch_index, switched,
+    checked, clean_tab_title, poll_close, preflight, switch_index, switched,
 };
 
 use super::windows::{self, SendElem};
@@ -476,21 +476,21 @@ fn close_with(token: u64, browser: Browser, target: TabTarget, win: Option<SendE
     if matches!(code, AXError::ActionUnsupported | AXError::IllegalArgument) {
         return TabClose::Failed;
     }
-    let end = Instant::now() + CLOSE_DEADLINE;
-    loop {
-        std::thread::sleep(POLL.min(end.saturating_duration_since(Instant::now())));
-        let ax = Ax {
-            deadline: (Instant::now() + READ_BUDGET).min(end),
-        };
-        let (after, _) = identify(token, target.window, read_window(&ax, &win, browser, false));
-        let dialog = dialog_check(&before, dialogs(&ax, &app), same);
-        if let Some(result) = close_step(target.id, &after, dialog) {
-            return result;
-        }
-        if Instant::now() >= end {
-            return close_outcome(target.id, &after, dialog);
-        }
-    }
+    let start = Instant::now();
+    poll_close(
+        target.id,
+        CLOSE_DEADLINE,
+        POLL,
+        || start.elapsed(),
+        std::thread::sleep,
+        |limit| {
+            let ax = Ax {
+                deadline: (Instant::now() + READ_BUDGET).min(start + limit),
+            };
+            let (after, _) = identify(token, target.window, read_window(&ax, &win, browser, false));
+            (after, dialog_check(&before, dialogs(&ax, &app), same))
+        },
+    )
 }
 
 /// 切到标签 `tab`（窗口元素 `win`）：预检按身份找到它，`select` 时按下这次读到的标签，回读确认它已是当前。

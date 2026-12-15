@@ -2,6 +2,7 @@
 
 use std::collections::HashSet;
 use std::fmt;
+use std::time::Duration;
 
 use crate::repeat::WindowKey;
 use crate::switcher::{AppScope, SwitcherSet, app_matches};
@@ -269,6 +270,40 @@ pub fn close_outcome(target: TabId, last: &TabRead, last_dialog: DialogCheck) ->
         TabClose::Failed
     } else {
         TabClose::Unsure
+    }
+}
+
+/// 关闭动作之后的回读轮询（两平台共用）：每轮先等 `poll`，再发起一轮回读（`round` 收到截止 `limit`，返回这一轮的
+/// 读数与确认框检查），判定成立（见 [`close_step`]）即返回。剩余时间不够再等一次并完成一轮（按上一轮实际用时估计）
+/// 时，按上一轮的完整证据收口；某一轮结束时已到截止，按这一轮收口（见 [`close_outcome`]）。`now` 为起点以来的时长，
+/// `sleep` 用于等待。
+pub fn poll_close(
+    target: TabId,
+    limit: Duration,
+    poll: Duration,
+    mut now: impl FnMut() -> Duration,
+    mut sleep: impl FnMut(Duration),
+    mut round: impl FnMut(Duration) -> (TabRead, DialogCheck),
+) -> TabClose {
+    let mut last: Option<(TabRead, DialogCheck, Duration)> = None;
+    loop {
+        let left = limit.saturating_sub(now());
+        if let Some((after, dialog, took)) = &last
+            && left < poll + *took
+        {
+            return close_outcome(target, after, *dialog);
+        }
+        sleep(poll.min(left));
+        let started = now();
+        let (after, dialog) = round(limit);
+        if let Some(result) = close_step(target, &after, dialog) {
+            return result;
+        }
+        let ended = now();
+        if ended >= limit {
+            return close_outcome(target, &after, dialog);
+        }
+        last = Some((after, dialog, ended.saturating_sub(started)));
     }
 }
 
@@ -690,6 +725,84 @@ mod tests {
             close_outcome(TabId(2), &TabRead::Unreadable, DialogCheck::None),
             TabClose::Unsure
         );
+    }
+
+    /// 假时钟下跑 `poll_close`：第 n 轮（从 0 起）用时与读数由 `script(n)` 给出；返回结论与每轮开始时距截止的剩余。
+    fn run_poll(
+        script: impl Fn(usize) -> (Duration, TabRead, DialogCheck),
+    ) -> (TabClose, Vec<Duration>) {
+        let limit = Duration::from_millis(1000);
+        let clock = std::cell::Cell::new(Duration::ZERO);
+        let starts = std::cell::RefCell::new(Vec::new());
+        let result = poll_close(
+            TabId(2),
+            limit,
+            Duration::from_millis(50),
+            || clock.get(),
+            |d| clock.set(clock.get() + d),
+            |_| {
+                let n = starts.borrow().len();
+                starts.borrow_mut().push(limit.saturating_sub(clock.get()));
+                let (cost, read, dialog) = script(n);
+                clock.set(clock.get() + cost);
+                (read, dialog)
+            },
+        );
+        (result, starts.into_inner())
+    }
+
+    fn still() -> TabRead {
+        TabRead::Tabs(vec![t(1, "a", Some(true)), t(2, "b", Some(false))])
+    }
+
+    #[test]
+    fn poll_close_ends_with_last_full_round() {
+        let ms = Duration::from_millis;
+        let (result, starts) = run_poll(|_| (ms(10), still(), DialogCheck::None));
+        assert_eq!(result, TabClose::Failed);
+        assert!(starts.len() > 2);
+        assert!(starts.iter().all(|left| *left >= ms(10)), "{starts:?}");
+    }
+
+    #[test]
+    fn poll_close_last_round_timeout_is_unsure() {
+        let ms = Duration::from_millis;
+        let (result, starts) = run_poll(|n| {
+            if n < 3 {
+                (ms(10), still(), DialogCheck::None)
+            } else {
+                (ms(2000), TabRead::Unreadable, DialogCheck::Unknown)
+            }
+        });
+        assert_eq!(result, TabClose::Unsure);
+        assert_eq!(starts.len(), 4);
+    }
+
+    #[test]
+    fn poll_close_new_dialog_blocks() {
+        let ms = Duration::from_millis;
+        let (result, starts) = run_poll(|n| {
+            let dialog = if n == 2 {
+                DialogCheck::New
+            } else {
+                DialogCheck::None
+            };
+            (ms(10), still(), dialog)
+        });
+        assert_eq!(result, TabClose::Blocked);
+        assert_eq!(starts.len(), 3);
+    }
+
+    #[test]
+    fn poll_close_target_gone_closes() {
+        let ms = Duration::from_millis;
+        let left = TabRead::Tabs(vec![t(1, "a", Some(true))]);
+        let (result, starts) = run_poll(|n| {
+            let read = if n == 1 { left.clone() } else { still() };
+            (ms(10), read, DialogCheck::None)
+        });
+        assert_eq!(result, TabClose::Closed(left.clone()));
+        assert_eq!(starts.len(), 2);
     }
 
     #[test]

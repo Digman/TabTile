@@ -31,8 +31,8 @@ pub use session::{ActionKey, Input, NavKey, Output, QUIT_CONFIRM_MS, Session, se
 pub use tab_session::{ConfirmKind, TabOutput, TabSession, TabWindow};
 pub use tabs::{
     Browser, DialogCheck, MEMORY_LABELS, TabClose, TabId, TabInfo, TabRead, TabRef, TabStrip,
-    TabTable, TabTarget, browser_of, checked, clean_tab_title, close_confirmed, close_outcome,
-    close_step, preflight, switch_index, switched, tabs_browser,
+    TabTable, TabTarget, browser_of, checked, clean_tab_title, close_confirmed, poll_close,
+    preflight, switch_index, switched, tabs_browser,
 };
 pub use theme::{OverlayTheme, Rgba, overlay_theme};
 

@@ -142,8 +142,8 @@ impl Ctx {
         self.app.pid.unwrap_or(0)
     }
 
-    /// 用驱动的会话号读窗口 `key` 的标签；读不到时在动作时限内重读（Windows 上窗口刚切到前台时偶有一次读不到，
-    /// 用例里没有要求读不到的核对），仍读不到才返回 `Unreadable`。
+    /// 用驱动的会话号读窗口 `key` 的标签；读不到时在动作时限内重读（Windows 实测偶有单次读不到，原因未查明；用例里
+    /// 没有要求读不到的核对），仍读不到才返回 `Unreadable`。
     fn read(&self, key: u64) -> TabRead {
         let mut r = TabRead::Unreadable;
         harness::wait_until(ACTION, || {
@@ -352,9 +352,9 @@ impl Ctx {
         line
     }
 
-    /// 打开会话并核对进入标签模式、其余部分恰为 `want`，再等该会话首帧画出；返回会话号与是否相符（没有进入标签模式
-    /// 或首帧没画出时为 Err）。
-    fn open_tabs(&self, front: Host, from: usize, want: &str) -> Result<(String, bool), String> {
+    /// 打开会话并核对进入标签模式、其余部分恰为 `want`，再等该会话首帧画出；返回会话号（没有进入标签模式、与预期
+    /// 不符或首帧没画出时取消会话并返回 Err）。
+    fn open_tabs(&self, front: Host, from: usize, want: &str) -> Result<String, String> {
         let line = self
             .open_session(front, from)
             .ok_or("会话没有进入标签模式")?;
@@ -362,15 +362,17 @@ impl Ctx {
             self.cancel(from);
             return Err(format!("进入了回退而不是标签模式：{line}"));
         };
+        // 窗口数、页数或初选与预期不符时列表里可能有测试之外的内容，不再按键。
         if rest != want {
-            out!("diag: tabs mode 实际 {rest}，预期 {want}");
+            self.cancel(from);
+            return Err(format!("标签模式与预期不符：实际 {rest}，预期 {want}"));
         }
         // W 只认首帧之后按下的，读外框也要等浮层画出。
         if !self.shown(from, sid) {
             self.cancel(from);
             return Err("标签模式的首帧没有画出".to_owned());
         }
-        Ok((sid.to_owned(), rest == want))
+        Ok(sid.to_owned())
     }
 
     /// 结束会话：会话仍在时按 Esc，再松开修饰键（没开会话或会话已结束时不发 Esc，避免 Windows 上的 Alt+Esc）。
@@ -441,14 +443,14 @@ fn tabs_list(ctx: &mut Ctx) -> Outcome {
     }
     plat::hold(false);
     let seen = watch.finish();
-    let (_, mode) = opened?;
+    opened?;
     let switched = harness::wait_until(ACTION, || {
         single_active(&ctx.read(t1.key)) == Some(2) && focused() == Some(t1.key)
     });
     Ok((
-        mode && shown && seen && switched,
+        shown && seen && switched,
         format!(
-            "mode={mode} shown={shown} seen={seen} switched={switched} {}",
+            "shown={shown} seen={seen} switched={switched} {}",
             tab_summary(&ctx.read(t1.key))
         ),
     ))
@@ -492,16 +494,16 @@ fn switch_other_window(ctx: &mut Ctx) -> Outcome {
         return Err("T2 第 2 页没有成为当前或焦点没有回到 T1".to_owned());
     }
     let from = ctx.app.mark();
-    let (_, mode) = ctx.open_tabs(t1, from, &format!("windows=2 tabs=6 selected={}:2", t1.key))?;
+    ctx.open_tabs(t1, from, &format!("windows=2 tabs=6 selected={}:2", t1.key))?;
     let moved = ctx.move_to(t2.key, 0);
     plat::hold(false);
     let switched = harness::wait_until(ACTION, || {
         focused() == Some(t2.key) && single_active(&ctx.read(t2.key)) == Some(0)
     });
     Ok((
-        mode && moved && switched,
+        moved && switched,
         format!(
-            "mode={mode} moved={moved} switched={switched} t2 {}",
+            "moved={moved} switched={switched} t2 {}",
             tab_summary(&ctx.read(t2.key))
         ),
     ))
@@ -513,7 +515,7 @@ fn close_background(ctx: &mut Ctx) -> Outcome {
     let (t1, _) = ctx.two(4, 1, 2)?;
     let target = tab_list(&ctx.read(t1.key)).get(2).map(|x| x.id);
     let from = ctx.app.mark();
-    let (_, mode) = ctx.open_tabs(t1, from, &format!("windows=2 tabs=6 selected={}:2", t1.key))?;
+    ctx.open_tabs(t1, from, &format!("windows=2 tabs=6 selected={}:2", t1.key))?;
     let m = ctx.app.mark();
     plat::tap(K::W);
     let requested = ctx.wait_exact(m, &format!("switcher: tab close {}:2", t1.key), ACTION);
@@ -522,9 +524,9 @@ fn close_background(ctx: &mut Ctx) -> Outcome {
     let gone = target.is_some_and(|id| tab_list(&after).iter().all(|x| x.id != id));
     ctx.cancel(from);
     Ok((
-        mode && requested && result.as_deref() == Some("closed") && pages_of(&after) == 3 && gone,
+        requested && result.as_deref() == Some("closed") && pages_of(&after) == 3 && gone,
         format!(
-            "mode={mode} requested={requested} result={result:?} gone={gone} {}",
+            "requested={requested} result={result:?} gone={gone} {}",
             tab_summary(&after)
         ),
     ))
@@ -536,7 +538,7 @@ fn close_active_confirm(ctx: &mut Ctx) -> Outcome {
     let (t1, _) = ctx.two(4, 1, 2)?;
     let target = tab_list(&ctx.read(t1.key)).get(1).map(|x| x.id);
     let from = ctx.app.mark();
-    let (_, mode) = ctx.open_tabs(t1, from, &format!("windows=2 tabs=6 selected={}:2", t1.key))?;
+    ctx.open_tabs(t1, from, &format!("windows=2 tabs=6 selected={}:2", t1.key))?;
     let m = ctx.app.mark();
     plat::tap(K::Left);
     let selected = ctx.wait_exact(m, &format!("switcher: tab selected {}:1", t1.key), ACTION);
@@ -558,14 +560,9 @@ fn close_active_confirm(ctx: &mut Ctx) -> Outcome {
     let gone = target.is_some_and(|id| tab_list(&after).iter().all(|x| x.id != id));
     ctx.cancel(from);
     Ok((
-        mode && selected
-            && confirm
-            && kept
-            && requested
-            && result.as_deref() == Some("closed")
-            && gone,
+        selected && confirm && kept && requested && result.as_deref() == Some("closed") && gone,
         format!(
-            "mode={mode} selected={selected} confirm={confirm} kept={kept} requested={requested} result={result:?} gone={gone} {}",
+            "selected={selected} confirm={confirm} kept={kept} requested={requested} result={result:?} gone={gone} {}",
             tab_summary(&after)
         ),
     ))
@@ -579,7 +576,7 @@ fn close_window_last(ctx: &mut Ctx) -> Outcome {
     let (t1, t2) = ctx.two(3, 0, 1)?;
     let old = tab_list(&ctx.read(t2.key)).first().map(|x| x.id);
     let from = ctx.app.mark();
-    let (_, mode) = ctx.open_tabs(t1, from, &format!("windows=2 tabs=4 selected={}:1", t1.key))?;
+    ctx.open_tabs(t1, from, &format!("windows=2 tabs=4 selected={}:1", t1.key))?;
     let moved = ctx.move_to(t2.key, 0);
     let before = ctx.frame();
     let m = ctx.app.mark();
@@ -613,9 +610,9 @@ fn close_window_last(ctx: &mut Ctx) -> Outcome {
     };
     ctx.cancel(from);
     Ok((
-        mode && moved && confirm && requested && result.is_some() && on && shape,
+        moved && confirm && requested && result.is_some() && on && shape,
         format!(
-            "mode={mode} moved={moved} confirm={confirm} requested={requested} result={result:?} branch={} on={on} shape={shape}",
+            "moved={moved} confirm={confirm} requested={requested} result={result:?} branch={} on={on} shape={shape}",
             if gone { "window-gone" } else { "new-page" }
         ),
     ))
@@ -631,7 +628,7 @@ fn close_final(ctx: &mut Ctx) -> Outcome {
     }
     let old = tab_list(&ctx.read(t1.key)).first().map(|x| x.id);
     let from = ctx.app.mark();
-    let (_, mode) = ctx.open_tabs(t1, from, &format!("windows=1 tabs=1 selected={}:0", t1.key))?;
+    ctx.open_tabs(t1, from, &format!("windows=1 tabs=1 selected={}:0", t1.key))?;
     let m = ctx.app.mark();
     plat::tap(K::W);
     let confirm = ctx.wait_exact(
@@ -658,9 +655,9 @@ fn close_final(ctx: &mut Ctx) -> Outcome {
     };
     ctx.cancel(from);
     Ok((
-        mode && confirm && requested && result.is_some() && shape,
+        confirm && requested && result.is_some() && shape,
         format!(
-            "mode={mode} confirm={confirm} requested={requested} result={result:?} branch={} ended={ended} visible={visible}",
+            "confirm={confirm} requested={requested} result={result:?} branch={} ended={ended} visible={visible}",
             if gone { "window-gone" } else { "new-page" }
         ),
     ))
@@ -674,7 +671,7 @@ fn entry(ctx: &mut Ctx) -> Outcome {
         return Err(format!("T2 不是窗口项 {}", tab_summary(&ctx.read(t2.key))));
     }
     let from = ctx.app.mark();
-    let (_, mode) = ctx.open_tabs(t1, from, &format!("windows=2 tabs=5 selected={}:2", t1.key))?;
+    ctx.open_tabs(t1, from, &format!("windows=2 tabs=5 selected={}:2", t1.key))?;
     let moved = ctx.move_to(t2.key, 0);
     let m = ctx.app.mark();
     plat::tap(K::W);
@@ -692,10 +689,8 @@ fn entry(ctx: &mut Ctx) -> Outcome {
     let front = harness::wait_until(ACTION, || focused() == Some(t2.key));
     plat::hold(false);
     Ok((
-        mode && moved && refused && requests == 0 && on && front,
-        format!(
-            "mode={mode} moved={moved} refused={refused} requests={requests} on={on} front_t2={front}"
-        ),
+        moved && refused && requests == 0 && on && front,
+        format!("moved={moved} refused={refused} requests={requests} on={on} front_t2={front}"),
     ))
 }
 
@@ -711,7 +706,7 @@ fn close_to_entry(ctx: &mut Ctx) -> Outcome {
         return Err(format!("T2 没有后台页 {}", tab_summary(&ctx.read(t2.key))));
     };
     let from = ctx.app.mark();
-    let (_, mode) = ctx.open_tabs(t1, from, &format!("windows=2 tabs=6 selected={}:2", t1.key))?;
+    ctx.open_tabs(t1, from, &format!("windows=2 tabs=6 selected={}:2", t1.key))?;
     let moved = ctx.move_to(t2.key, bg);
     let before = ctx.frame();
     let m = ctx.app.mark();
@@ -731,15 +726,9 @@ fn close_to_entry(ctx: &mut Ctx) -> Outcome {
     let front = harness::wait_until(ACTION, || focused() == Some(t2.key));
     plat::hold(false);
     Ok((
-        mode && moved
-            && requested
-            && result.as_deref() == Some("closed")
-            && entry
-            && shape
-            && on
-            && front,
+        moved && requested && result.as_deref() == Some("closed") && entry && shape && on && front,
         format!(
-            "mode={mode} moved={moved} requested={requested} result={result:?} entry={entry} shape={shape} on={on} front_t2={front}"
+            "moved={moved} requested={requested} result={result:?} entry={entry} shape={shape} on={on} front_t2={front}"
         ),
     ))
 }
@@ -761,12 +750,12 @@ fn blocked_yields(ctx: &mut Ctx) -> Outcome {
     }
     let target = tab_list(&ctx.read(t1.key)).get(1).map(|x| x.id);
     let from = ctx.app.mark();
-    let (_, mode) = ctx.open_tabs(t1, from, &format!("windows=1 tabs=3 selected={}:1", t1.key))?;
+    ctx.open_tabs(t1, from, &format!("windows=1 tabs=3 selected={}:1", t1.key))?;
     plat::hold(false);
     std::thread::sleep(Duration::from_millis(400));
     let kept_open = ctx.session_on(from) && plat::overlay_visible(ctx.tt());
     if !kept_open {
-        return Ok((false, format!("mode={mode} 松开修饰键后浮层没有留下")));
+        return Ok((false, "松开修饰键后浮层没有留下".to_owned()));
     }
     let m = ctx.app.mark();
     plat::tap(K::W);
@@ -782,7 +771,7 @@ fn blocked_yields(ctx: &mut Ctx) -> Outcome {
     let kept = target.is_some_and(|id| tab_list(&ctx.read(t1.key)).iter().any(|x| x.id == id));
     ctx.cancel(m);
     Ok((
-        mode && requested
+        requested
             && result.as_deref() == Some("blocked")
             && withdrawn
             && dialog
@@ -790,7 +779,7 @@ fn blocked_yields(ctx: &mut Ctx) -> Outcome {
             && dismissed
             && kept,
         format!(
-            "mode={mode} requested={requested} result={result:?} withdrawn={withdrawn} dialog={dialog} front={front} dismissed={dismissed} kept={kept}"
+            "requested={requested} result={result:?} withdrawn={withdrawn} dialog={dialog} front={front} dismissed={dismissed} kept={kept}"
         ),
     ))
 }
@@ -816,10 +805,10 @@ fn hover_after_close(ctx: &mut Ctx) -> Outcome {
     plat::move_to(park.0, park.1);
     std::thread::sleep(Duration::from_millis(200));
     let from = ctx.app.mark();
-    let (_, mode) = ctx.open_tabs(t1, from, &format!("windows=1 tabs=4 selected={}:3", t1.key))?;
+    ctx.open_tabs(t1, from, &format!("windows=1 tabs=4 selected={}:3", t1.key))?;
     let Some((f, s)) = ctx.frame() else {
         ctx.cancel(from);
-        return Ok((false, format!("mode={mode} 读不到浮层外框")));
+        return Ok((false, "读不到浮层外框".to_owned()));
     };
     let outside = !((f.0..f.0 + f.2).contains(&park.0) && (f.1..f.1 + f.3).contains(&park.1));
     let read = ctx.read(t1.key);
@@ -849,7 +838,7 @@ fn hover_after_close(ctx: &mut Ctx) -> Outcome {
     let first = ctx.wait_exact(m, &format!("switcher: tab selected {}:0", t1.key), ACTION);
     ctx.cancel(from);
     Ok((
-        mode && outside
+        outside
             && hovered
             && once
             && requested
@@ -858,7 +847,7 @@ fn hover_after_close(ctx: &mut Ctx) -> Outcome {
             && filled
             && first,
         format!(
-            "mode={mode} outside={outside} hovered={hovered} once={once} requested={requested} result={result:?} still={still} filled={filled} first={first}"
+            "outside={outside} hovered={hovered} once={once} requested={requested} result={result:?} still={still} filled={filled} first={first}"
         ),
     ))
 }

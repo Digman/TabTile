@@ -3250,14 +3250,45 @@ fn browser_windows(app: TabBrowser) -> Vec<(u64, String)> {
         .collect()
 }
 
-/// 等浏览器出现一个不在 `known` 里、标题满足 `want` 的新窗口（10 秒），并把它摆到屏幕内的固定位置。
+/// 进程 `pid` 的命令行是否带本测试的用户数据目录（经 PowerShell 查询，查不到为 false）：只认独立测试实例，不碰
+/// 用户自己的浏览器。
+fn is_test_instance(pid: u32) -> bool {
+    let dir = crate::tab_smoke::pages_dir().display().to_string();
+    std::process::Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            &format!("(Get-CimInstance Win32_Process -Filter 'ProcessId={pid}').CommandLine"),
+        ])
+        .output()
+        .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains(&dir))
+}
+
+/// 等浏览器的独立测试实例出现一个不在 `known` 里、标题满足 `want` 的新窗口（10 秒），并把它摆到屏幕内的固定位置。
+/// 其他实例（用户自己的浏览器）新开的窗口不认领。
 fn wait_browser_window(app: TabBrowser, known: &[u64], want: impl Fn(&str) -> bool) -> Option<u64> {
     let mut found = None;
+    let mut checked: Vec<(u32, bool)> = Vec::new();
     harness::wait_until(Duration::from_secs(10), || {
-        found = browser_windows(app)
-            .into_iter()
-            .find(|(k, t)| !known.contains(k) && want(t))
-            .map(|(k, _)| k);
+        found = snapshot()
+            .0
+            .windows
+            .iter()
+            .filter(|w| {
+                tabtile_core::switcher::app_matches(&w.app, app.file)
+                    && !known.contains(&w.key)
+                    && want(&w.title)
+            })
+            .find(|w| {
+                if let Some(&(_, ours)) = checked.iter().find(|(p, _)| *p == w.pid) {
+                    return ours;
+                }
+                let ours = is_test_instance(w.pid);
+                checked.push((w.pid, ours));
+                ours
+            })
+            .map(|w| w.key);
         found.is_some()
     });
     let w = found?;
@@ -3563,7 +3594,8 @@ pub fn tabs_smoke(args: &[String]) -> bool {
     })
 }
 
-/// 关闭本次打开的窗口；1.5 秒后仍有剩下的（例如浏览器弹出“关闭全部标签页”确认），结束这些窗口所属的测试实例进程。
+/// 关闭本次打开的窗口；1.5 秒后仍有剩下的（例如浏览器弹出“关闭全部标签页”确认），结束这些窗口所属的测试实例进程
+/// （核对不是独立测试实例的不结束，只报告）。
 pub(crate) fn close_test_windows(ours: &[u64]) {
     use tabtile_platform::{ActionKey, ItemId};
     for &key in ours {
@@ -3586,6 +3618,10 @@ pub(crate) fn close_test_windows(ours: &[u64]) {
     let mut pids = left();
     pids.sort_unstable();
     pids.dedup();
+    let (pids, other): (Vec<u32>, Vec<u32>) = pids.into_iter().partition(|p| is_test_instance(*p));
+    if !other.is_empty() {
+        out!("diag: 进程 {other:?} 不是独立测试实例，未结束");
+    }
     out!(
         "diag: {} 个测试窗口未关闭，结束测试实例进程 {pids:?}",
         ours.len()

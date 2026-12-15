@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use tabtile_core::repeat::WindowKey;
 use tabtile_core::switcher::{
     Browser, DialogCheck, MEMORY_LABELS, TabClose, TabInfo, TabRead, TabRef, TabTable, TabTarget,
-    checked, clean_tab_title, close_outcome, close_step, preflight, switch_index, switched,
+    checked, clean_tab_title, poll_close, preflight, switch_index, switched,
 };
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{
@@ -604,20 +604,21 @@ fn close_with(token: u64, target: TabTarget, start: Instant) -> TabClose {
     if unsafe { u.auto.SetAutoSetFocus(false) }.is_err() || !u.invoke(&button) {
         return TabClose::Failed;
     }
-    let end = Instant::now() + CLOSE_DEADLINE;
-    loop {
-        std::thread::sleep(POLL.min(end.saturating_duration_since(Instant::now())));
-        u.deadline.set((Instant::now() + READ_BUDGET).min(end));
-        let (raw, dialogs) = pass(&u, hwnd);
-        let (after, _) = identify(token, target.window, raw);
-        let dialog = dialog_check(&before, dialogs);
-        if let Some(result) = close_step(target.id, &after, dialog) {
-            return result;
-        }
-        if Instant::now() >= end {
-            return close_outcome(target.id, &after, dialog);
-        }
-    }
+    let start = Instant::now();
+    poll_close(
+        target.id,
+        CLOSE_DEADLINE,
+        POLL,
+        || start.elapsed(),
+        std::thread::sleep,
+        |limit| {
+            u.deadline
+                .set((Instant::now() + READ_BUDGET).min(start + limit));
+            let (raw, dialogs) = pass(&u, hwnd);
+            let (after, _) = identify(token, target.window, raw);
+            (after, dialog_check(&before, dialogs))
+        },
+    )
 }
 
 /// 切到标签 `tab`：预检（从 `start` 起算预算）按身份找到它，`select` 时选中这次读到的标签，回读确认它已是当前。
