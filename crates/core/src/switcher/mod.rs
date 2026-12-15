@@ -6,6 +6,7 @@ mod model;
 mod overlay;
 mod recency;
 mod session;
+mod tab_session;
 mod tabs;
 mod theme;
 
@@ -25,6 +26,7 @@ pub use overlay::{
 };
 pub use recency::{MAX_APPS, MAX_WINDOWS, Recency};
 pub use session::{ActionKey, Input, NavKey, Output, QUIT_CONFIRM_MS, Session, session_key};
+pub use tab_session::{ConfirmKind, TabOutput, TabSession, TabWindow};
 pub use tabs::{
     Browser, DialogCheck, MEMORY_LABELS, TabClose, TabId, TabInfo, TabRead, TabRef, TabStrip,
     TabTable, TabTarget, browser_of, checked, clean_tab_title, close_confirmed, close_outcome,
