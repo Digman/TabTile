@@ -1,0 +1,793 @@
+//! 浏览器标签页：受支持的浏览器、平台读到的标签与身份，以及关闭、切换前后的核对。
+
+use std::collections::HashSet;
+use std::fmt;
+
+use crate::repeat::WindowKey;
+use crate::switcher::{AppScope, SwitcherSet, app_matches};
+
+/// 能列出标签页的浏览器。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Browser {
+    Chrome,
+    Edge,
+    Safari,
+}
+
+/// 受支持名单：macOS bundle id 与 Windows 可执行文件名（按 `app_matches` 比对）。
+const SUPPORTED: [(&str, Browser); 5] = [
+    ("com.google.Chrome", Browser::Chrome),
+    ("com.microsoft.edgemac", Browser::Edge),
+    ("com.apple.Safari", Browser::Safari),
+    ("chrome.exe", Browser::Chrome),
+    ("msedge.exe", Browser::Edge),
+];
+
+impl Browser {
+    /// 标签列表标题与日志里用的显示名。
+    pub fn name(self) -> &'static str {
+        match self {
+            Browser::Chrome => "Google Chrome",
+            Browser::Edge => "Microsoft Edge",
+            Browser::Safari => "Safari",
+        }
+    }
+}
+
+/// `app`（macOS bundle id，或 Windows 可执行文件的路径或文件名）是哪个受支持的浏览器；不在名单里为 None。
+pub fn browser_of(app: &str) -> Option<Browser> {
+    SUPPORTED
+        .iter()
+        .find(|(name, _)| app_matches(app, name))
+        .map(|&(_, browser)| browser)
+}
+
+/// 这次打开切换器是否改列标签页：该套应用范围为“当前应用”且开着“显示浏览器标签页”，前台应用 `frontmost`
+/// 是受支持的浏览器，并且不在例外名单里（`exceptions` 为全部例外应用，不论隐藏与拦截设置）。返回该浏览器。
+pub fn tabs_browser(
+    set: &SwitcherSet,
+    frontmost: Option<&str>,
+    exceptions: &[String],
+) -> Option<Browser> {
+    if set.apps != AppScope::Current || !set.browser_tabs {
+        return None;
+    }
+    let app = frontmost?;
+    if exceptions.iter().any(|e| app_matches(app, e)) {
+        return None;
+    }
+    browser_of(app)
+}
+
+/// 标签身份：平台在一次会话内发放的序号，不是哈希，也不随标题变化。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct TabId(pub u64);
+
+/// 读到的一个标签页（或窗口项）。`active` 为 None 表示是否当前未知。
+#[derive(Clone, PartialEq, Eq)]
+pub struct TabInfo {
+    pub id: TabId,
+    pub title: String,
+    pub active: Option<bool>,
+}
+
+/// 只输出身份、当前状态与标题字符数，日志里不出现标题内容。
+impl fmt::Debug for TabInfo {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TabInfo")
+            .field("id", &self.id)
+            .field("active", &self.active)
+            .field(
+                "title",
+                &format_args!("<{} chars>", self.title.chars().count()),
+            )
+            .finish()
+    }
+}
+
+/// 一个窗口的读取结果。`Window`：没有标签栏的普通窗口（窗口项），`title` 为窗口标题、`active` 恒为 `Some(true)`，
+/// 身份由平台以窗口元素领取；`Gone`：窗口已不存在或不列出；`Unreadable`：读不了。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TabRead {
+    Tabs(Vec<TabInfo>),
+    Window(TabInfo),
+    Gone,
+    Unreadable,
+}
+
+/// 标签会话里的一段（一个窗口）；`entry` 为真时 `tabs` 恰好一项（窗口项）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TabStrip {
+    pub window: WindowKey,
+    pub tabs: Vec<TabInfo>,
+    pub entry: bool,
+}
+
+impl TabStrip {
+    /// 由窗口 `window` 的读取结果组成一段：读到标签或窗口项时为 Some，窗口不在或读不了时为 None。
+    pub fn from_read(window: WindowKey, read: TabRead) -> Option<TabStrip> {
+        match read {
+            TabRead::Tabs(tabs) => Some(TabStrip {
+                window,
+                tabs,
+                entry: false,
+            }),
+            TabRead::Window(tab) => Some(TabStrip {
+                window,
+                tabs: vec![tab],
+                entry: true,
+            }),
+            TabRead::Gone | TabRead::Unreadable => None,
+        }
+    }
+}
+
+/// 切换目标：窗口与标签身份。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TabRef {
+    pub window: WindowKey,
+    pub id: TabId,
+}
+
+/// 关闭目标：只在所在窗口的标签当前已知、且不是窗口项时产生。`index`、`count`、`active` 是显示时的位置、
+/// 该窗口标签数与是否当前，动手前的预检按这三项核对。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TabTarget {
+    pub window: WindowKey,
+    pub id: TabId,
+    pub index: usize,
+    pub count: usize,
+    pub active: bool,
+}
+
+/// 关闭结果。`Closed` 的载荷是确认关掉时的回读，不会是 `Unreadable`；`Changed` 带预检时的回读，
+/// `Changed(Unreadable)` 表示不知道现在的样子；`Failed` 为确定没关掉；`Blocked` 为浏览器弹出了确认框；
+/// `Unsure` 为判断不了。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TabClose {
+    Closed(TabRead),
+    Changed(TabRead),
+    Failed,
+    Blocked,
+    Unsure,
+}
+
+/// Chrome、Edge 在标签标题后附加的内存用量标签（中英文界面），见 `clean_tab_title`。
+pub const MEMORY_LABELS: &[&str] = &[
+    "Memory usage",
+    "High memory usage",
+    "内存用量",
+    "内存用量高",
+    "内存使用量",
+    "内存使用量高",
+];
+
+/// 去掉浏览器附加在标题末尾的 ` - <标签> - <其余文字>`（Chrome、Edge 的格式为 `$1 - <标签> - $2`），
+/// 标签须是 `labels` 之一；未知后缀原样保留，`labels` 为空时原样返回。
+pub fn clean_tab_title(raw: &str, labels: &[&str]) -> String {
+    labels
+        .iter()
+        .filter_map(|label| {
+            let pattern = format!(" - {label} - ");
+            raw.rfind(&pattern)
+                .filter(|&at| at + pattern.len() < raw.len())
+        })
+        .max()
+        .map_or_else(|| raw.to_owned(), |at| raw[..at].to_owned())
+}
+
+/// 核对一个窗口读到的标签：为空、身份重复或没有一个是当前（读不全）时读不了；当前状态有未知或为真的多于一个时，
+/// 全部记为当前未知后照常列出；其余原样返回。
+pub fn checked(tabs: Vec<TabInfo>) -> TabRead {
+    let mut ids = HashSet::new();
+    if tabs.is_empty()
+        || !tabs.iter().all(|t| ids.insert(t.id))
+        || tabs.iter().all(|t| t.active == Some(false))
+    {
+        return TabRead::Unreadable;
+    }
+    let actives = tabs.iter().filter(|t| t.active == Some(true)).count();
+    if actives > 1 || tabs.iter().any(|t| t.active.is_none()) {
+        return TabRead::Tabs(
+            tabs.into_iter()
+                .map(|t| TabInfo { active: None, ..t })
+                .collect(),
+        );
+    }
+    TabRead::Tabs(tabs)
+}
+
+/// 关闭前的预检（只在目标所在窗口当前已知时调用）：回读 `fresh` 的标签数、目标位置上的身份与当前状态都与
+/// 显示时相同才放行；否则（含窗口项、窗口没了、读不了）返回 `Changed`，带上这次回读。
+///
+/// # Errors
+/// 回读与目标不符时返回 `TabClose::Changed(fresh)`。
+pub fn preflight(fresh: &TabRead, target: &TabTarget) -> Result<(), TabClose> {
+    match fresh {
+        TabRead::Tabs(tabs)
+            if tabs.len() == target.count
+                && tabs
+                    .get(target.index)
+                    .is_some_and(|t| t.id == target.id && t.active == Some(target.active)) =>
+        {
+            Ok(())
+        }
+        _ => Err(TabClose::Changed(fresh.clone())),
+    }
+}
+
+/// 切换前：身份 `id` 在回读 `fresh` 里的位置（按身份找，不要求在原位）；不是标签列表或找不到为 None。
+pub fn switch_index(fresh: &TabRead, id: TabId) -> Option<usize> {
+    match fresh {
+        TabRead::Tabs(tabs) => tabs.iter().position(|t| t.id == id),
+        _ => None,
+    }
+}
+
+/// 切换后：身份 `id` 在回读 `after` 里已是当前（`Some(true)`）；当前未知或不在都为假。
+pub fn switched(after: &TabRead, id: TabId) -> bool {
+    match after {
+        TabRead::Tabs(tabs) => tabs.iter().any(|t| t.id == id && t.active == Some(true)),
+        _ => false,
+    }
+}
+
+/// 关闭后的回读 `after` 是否确认目标 `target` 已关掉：标签列表里没有它、窗口项不是它、窗口已不存在时返回该回读；
+/// 读不了或目标仍在为 None。
+pub fn close_confirmed(target: TabId, after: &TabRead) -> Option<TabRead> {
+    let gone = match after {
+        TabRead::Tabs(tabs) => tabs.iter().all(|t| t.id != target),
+        TabRead::Window(tab) => tab.id != target,
+        TabRead::Gone => true,
+        TabRead::Unreadable => false,
+    };
+    gone.then(|| after.clone())
+}
+
+/// 一次确认框检查的结果：发现动作前没有的新框 / 完整查过没有 / 没查完（超时、出错）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DialogCheck {
+    New,
+    None,
+    Unknown,
+}
+
+/// 关闭后的一轮回读：先看目标是否已消失（`Closed`），再看是否弹出了新的确认框（`Blocked`）；两者都不是时为 None，
+/// 继续轮询。
+pub fn close_step(target: TabId, after: &TabRead, dialog: DialogCheck) -> Option<TabClose> {
+    match close_confirmed(target, after) {
+        Some(read) => Some(TabClose::Closed(read)),
+        None => (dialog == DialogCheck::New).then_some(TabClose::Blocked),
+    }
+}
+
+/// 回读截止仍未确认时的结论：最后一次回读完整读到目标仍在、且最后一次确认框检查完整走完没有发现，为确定没关掉
+/// （`Failed`）；其余判断不了（`Unsure`）。
+pub fn close_outcome(target: TabId, last: &TabRead, last_dialog: DialogCheck) -> TabClose {
+    let still = matches!(last, TabRead::Tabs(tabs) if tabs.iter().any(|t| t.id == target));
+    if still && last_dialog == DialogCheck::None {
+        TabClose::Failed
+    } else {
+        TabClose::Unsure
+    }
+}
+
+/// 平台的标签身份表：会话号、每个窗口已发过号的元素，以及下一个序号。表只增不删，换会话时清空映射，序号继续递增。
+pub struct TabTable<E> {
+    token: u64,
+    next: u64,
+    windows: Vec<(WindowKey, Vec<(TabId, E)>)>,
+}
+
+impl<E> TabTable<E> {
+    /// 空表（会话号 0），可放进 `static Mutex`。
+    pub const fn new() -> Self {
+        TabTable {
+            token: 0,
+            next: 0,
+            windows: Vec::new(),
+        }
+    }
+
+    /// 换成会话 `token` 的空表；只由 `request_tabs`（测试为 `tabs_begin`）在发起读取前调用。
+    pub fn begin(&mut self, token: u64) {
+        self.token = token;
+        self.windows.clear();
+    }
+
+    /// 为窗口 `window` 一次读到的元素 `elems` 发放身份，与 `elems` 一一对应。`token` 与表不符时返回 None，不改表。
+    /// 与该窗口表中元素 `same` 的沿用原号，否则发新号并追加；同一次读取里互相 `same` 的元素因此领同一个号，
+    /// 只追加第一个。
+    pub fn assign(
+        &mut self,
+        token: u64,
+        window: WindowKey,
+        elems: Vec<E>,
+        same: impl Fn(&E, &E) -> bool,
+    ) -> Option<Vec<TabId>> {
+        if token != self.token {
+            return None;
+        }
+        let at = match self.windows.iter().position(|(w, _)| *w == window) {
+            Some(at) => at,
+            None => {
+                self.windows.push((window, Vec::new()));
+                self.windows.len() - 1
+            }
+        };
+        let known = &mut self.windows[at].1;
+        let mut ids = Vec::with_capacity(elems.len());
+        for elem in elems {
+            let id = match known.iter().find(|(_, e)| same(e, &elem)) {
+                Some(&(id, _)) => id,
+                None => {
+                    self.next += 1;
+                    let id = TabId(self.next);
+                    known.push((id, elem));
+                    id
+                }
+            };
+            ids.push(id);
+        }
+        Some(ids)
+    }
+}
+
+impl<E> Default for TabTable<E> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::switcher::AppScope;
+    use crate::switcher::tests::set_with;
+
+    fn t(id: u64, title: &str, active: Option<bool>) -> TabInfo {
+        TabInfo {
+            id: TabId(id),
+            title: title.into(),
+            active,
+        }
+    }
+
+    fn target(id: u64, index: usize, count: usize, active: bool) -> TabTarget {
+        TabTarget {
+            window: 7,
+            id: TabId(id),
+            index,
+            count,
+            active,
+        }
+    }
+
+    /// 发放的身份按序号列出。
+    fn n(ids: Option<Vec<TabId>>) -> Vec<u64> {
+        ids.expect("会话号相符").into_iter().map(|t| t.0).collect()
+    }
+
+    fn same(a: &Vec<i32>, b: &Vec<i32>) -> bool {
+        a == b
+    }
+
+    #[test]
+    fn browser_of_matches_bundle_ids_and_exe_names() {
+        assert_eq!(browser_of("com.google.Chrome"), Some(Browser::Chrome));
+        assert_eq!(browser_of("com.microsoft.edgemac"), Some(Browser::Edge));
+        assert_eq!(browser_of("com.apple.Safari"), Some(Browser::Safari));
+        assert_eq!(
+            browser_of(r"c:\program files\google\chrome\application\chrome.exe"),
+            Some(Browser::Chrome)
+        );
+        assert_eq!(browser_of(r"c:\x\msedge.exe"), Some(Browser::Edge));
+        assert_eq!(browser_of("com.google.Chrome.canary"), None);
+        assert_eq!(browser_of("org.mozilla.firefox"), None);
+        assert_eq!(Browser::Chrome.name(), "Google Chrome");
+        assert_eq!(Browser::Edge.name(), "Microsoft Edge");
+        assert_eq!(Browser::Safari.name(), "Safari");
+    }
+
+    #[test]
+    fn tabs_browser_needs_current_scope_switch_and_not_excepted() {
+        let mut set = set_with("cmd+grave");
+        set.apps = AppScope::Current;
+        set.browser_tabs = true;
+        let chrome = Some("com.google.Chrome");
+        assert_eq!(tabs_browser(&set, chrome, &[]), Some(Browser::Chrome));
+        assert_eq!(
+            tabs_browser(&set, Some(r"c:\x\msedge.exe"), &[]),
+            Some(Browser::Edge)
+        );
+        assert_eq!(
+            tabs_browser(&set, chrome, &["com.google.chrome".to_owned()]),
+            None
+        );
+        assert_eq!(
+            tabs_browser(&set, Some(r"c:\x\msedge.exe"), &["msedge.exe".to_owned()]),
+            None
+        );
+        assert_eq!(tabs_browser(&set, None, &[]), None);
+        assert_eq!(tabs_browser(&set, Some("com.apple.TextEdit"), &[]), None);
+        set.browser_tabs = false;
+        assert_eq!(tabs_browser(&set, chrome, &[]), None);
+        set.browser_tabs = true;
+        set.apps = AppScope::All;
+        assert_eq!(tabs_browser(&set, chrome, &[]), None);
+        set.apps = AppScope::Others;
+        assert_eq!(tabs_browser(&set, chrome, &[]), None);
+    }
+
+    #[test]
+    fn tab_info_debug_hides_title() {
+        let s = format!(
+            "{:?}",
+            TabClose::Closed(TabRead::Tabs(vec![t(1, "tt-secret-title", Some(true))]))
+        );
+        assert!(!s.contains("tt-secret") && s.contains("15 chars"), "{s}");
+        assert!(s.contains("TabId(1)") && s.contains("Some(true)"), "{s}");
+    }
+
+    #[test]
+    fn clean_tab_title_strips_only_listed_suffix() {
+        assert_eq!(
+            clean_tab_title("Example - Memory usage - 14.5 MB", MEMORY_LABELS),
+            "Example"
+        );
+        assert_eq!(
+            clean_tab_title("示例 - 内存用量高 - 1.2 GB", MEMORY_LABELS),
+            "示例"
+        );
+        assert_eq!(
+            clean_tab_title("示例 - 内存使用量 - 80 MB", MEMORY_LABELS),
+            "示例"
+        );
+        assert_eq!(
+            clean_tab_title("发布包 - Linux - 120 MB", MEMORY_LABELS),
+            "发布包 - Linux - 120 MB"
+        );
+        assert_eq!(
+            clean_tab_title("X - Memory usage - 1 GB", &[]),
+            "X - Memory usage - 1 GB"
+        );
+    }
+
+    #[test]
+    fn checked_unreadable_on_empty_or_duplicate_ids() {
+        assert_eq!(checked(vec![]), TabRead::Unreadable);
+        assert_eq!(
+            checked(vec![t(1, "a", Some(true)), t(1, "b", Some(false))]),
+            TabRead::Unreadable
+        );
+    }
+
+    #[test]
+    fn checked_zero_active_is_unreadable() {
+        assert_eq!(
+            checked(vec![t(1, "a", Some(false)), t(2, "b", Some(false))]),
+            TabRead::Unreadable
+        );
+    }
+
+    #[test]
+    fn checked_unknown_active_keeps_tabs() {
+        let unknown = TabRead::Tabs(vec![t(1, "a", None), t(2, "b", None), t(3, "c", None)]);
+        assert_eq!(
+            checked(vec![
+                t(1, "a", Some(true)),
+                t(2, "b", Some(true)),
+                t(3, "c", Some(false))
+            ]),
+            unknown
+        );
+        assert_eq!(
+            checked(vec![
+                t(1, "a", Some(true)),
+                t(2, "b", None),
+                t(3, "c", Some(false))
+            ]),
+            unknown
+        );
+        let fine = vec![t(1, "a", Some(false)), t(2, "b", Some(true))];
+        assert_eq!(checked(fine.clone()), TabRead::Tabs(fine));
+    }
+
+    #[test]
+    fn strip_from_read() {
+        let s = TabStrip::from_read(7, TabRead::Window(t(9, "Settings", Some(true)))).unwrap();
+        assert_eq!((s.window, s.entry, s.tabs.len()), (7, true, 1));
+        let s = TabStrip::from_read(
+            7,
+            TabRead::Tabs(vec![t(1, "a", Some(true)), t(2, "b", Some(false))]),
+        )
+        .unwrap();
+        assert_eq!((s.window, s.entry, s.tabs.len()), (7, false, 2));
+        assert_eq!(TabStrip::from_read(7, TabRead::Gone), None);
+        assert_eq!(TabStrip::from_read(7, TabRead::Unreadable), None);
+    }
+
+    /// 显示时的三页：A 为当前，B、C 同名。
+    fn shown() -> Vec<TabInfo> {
+        vec![
+            t(1, "a", Some(true)),
+            t(2, "y", Some(false)),
+            t(3, "y", Some(false)),
+        ]
+    }
+
+    #[test]
+    fn preflight_accepts_same_position_count_and_active() {
+        assert_eq!(
+            preflight(&TabRead::Tabs(shown()), &target(2, 1, 3, false)),
+            Ok(())
+        );
+        assert_eq!(
+            preflight(&TabRead::Tabs(shown()), &target(1, 0, 3, true)),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn preflight_rejects_true_swap() {
+        let fresh = TabRead::Tabs(vec![
+            t(1, "a", Some(true)),
+            t(3, "y", Some(false)),
+            t(2, "y", Some(false)),
+        ]);
+        assert_eq!(
+            preflight(&fresh, &target(2, 1, 3, false)),
+            Err(TabClose::Changed(fresh.clone()))
+        );
+    }
+
+    #[test]
+    fn preflight_rejects_same_title_replacement() {
+        let fresh = TabRead::Tabs(vec![
+            t(1, "a", Some(true)),
+            t(4, "y", Some(false)),
+            t(3, "y", Some(false)),
+        ]);
+        assert_eq!(
+            preflight(&fresh, &target(2, 1, 3, false)),
+            Err(TabClose::Changed(fresh.clone()))
+        );
+    }
+
+    #[test]
+    fn preflight_rejects_protection_upgrade() {
+        let upgraded = TabRead::Tabs(vec![
+            t(1, "a", Some(false)),
+            t(2, "y", Some(true)),
+            t(3, "y", Some(false)),
+        ]);
+        assert_eq!(
+            preflight(&upgraded, &target(2, 1, 3, false)),
+            Err(TabClose::Changed(upgraded.clone()))
+        );
+        let last = TabRead::Tabs(vec![t(2, "y", Some(true))]);
+        assert_eq!(
+            preflight(&last, &target(2, 1, 3, false)),
+            Err(TabClose::Changed(last.clone()))
+        );
+        let unknown = TabRead::Tabs(vec![t(1, "a", None), t(2, "y", None), t(3, "y", None)]);
+        assert_eq!(
+            preflight(&unknown, &target(2, 1, 3, false)),
+            Err(TabClose::Changed(unknown.clone()))
+        );
+    }
+
+    #[test]
+    fn preflight_window_gone_and_unreadable() {
+        for fresh in [
+            TabRead::Window(t(2, "y", Some(true))),
+            TabRead::Gone,
+            TabRead::Unreadable,
+        ] {
+            assert_eq!(
+                preflight(&fresh, &target(2, 1, 3, false)),
+                Err(TabClose::Changed(fresh.clone()))
+            );
+        }
+    }
+
+    #[test]
+    fn preflight_unreadable_is_changed() {
+        assert_eq!(
+            preflight(&TabRead::Unreadable, &target(1, 0, 3, true)),
+            Err(TabClose::Changed(TabRead::Unreadable))
+        );
+    }
+
+    #[test]
+    fn switch_index_and_switched() {
+        let fresh = TabRead::Tabs(vec![
+            t(1, "a", Some(true)),
+            t(3, "c", Some(false)),
+            t(2, "b", Some(false)),
+        ]);
+        assert_eq!(switch_index(&fresh, TabId(2)), Some(2));
+        assert_eq!(switch_index(&fresh, TabId(9)), None);
+        assert_eq!(
+            switch_index(&TabRead::Window(t(2, "b", Some(true))), TabId(2)),
+            None
+        );
+        assert_eq!(switch_index(&TabRead::Unreadable, TabId(2)), None);
+        let after = |active| TabRead::Tabs(vec![t(1, "a", Some(false)), t(2, "b", active)]);
+        assert!(switched(&after(Some(true)), TabId(2)));
+        assert!(!switched(&after(Some(false)), TabId(2)));
+        assert!(!switched(&after(None), TabId(2)));
+        assert!(!switched(&after(Some(true)), TabId(9)));
+        assert!(!switched(&TabRead::Gone, TabId(2)));
+    }
+
+    #[test]
+    fn close_confirmed_by_identity() {
+        let tabs = |ids: &[u64]| {
+            TabRead::Tabs(
+                ids.iter()
+                    .enumerate()
+                    .map(|(i, &id)| t(id, "x", Some(i == 0)))
+                    .collect(),
+            )
+        };
+        let after = tabs(&[1, 3]);
+        assert_eq!(close_confirmed(TabId(2), &after), Some(after.clone()));
+        let after = tabs(&[1, 3, 9]);
+        assert_eq!(close_confirmed(TabId(2), &after), Some(after.clone()));
+        assert_eq!(close_confirmed(TabId(2), &tabs(&[2, 3])), None);
+        assert_eq!(close_confirmed(TabId(2), &TabRead::Unreadable), None);
+        assert_eq!(
+            close_confirmed(TabId(2), &TabRead::Gone),
+            Some(TabRead::Gone)
+        );
+        let single = TabRead::Window(t(9, "only", Some(true)));
+        assert_eq!(close_confirmed(TabId(2), &single), Some(single.clone()));
+        let same = TabRead::Window(t(2, "only", Some(true)));
+        assert_eq!(close_confirmed(TabId(2), &same), None);
+    }
+
+    #[test]
+    fn close_step_order() {
+        let still = TabRead::Tabs(vec![t(1, "a", Some(true)), t(2, "b", Some(false))]);
+        assert_eq!(
+            close_step(TabId(2), &still, DialogCheck::New),
+            Some(TabClose::Blocked)
+        );
+        assert_eq!(
+            close_step(TabId(2), &TabRead::Gone, DialogCheck::New),
+            Some(TabClose::Closed(TabRead::Gone))
+        );
+        let gone = TabRead::Tabs(vec![t(1, "a", Some(true))]);
+        assert_eq!(
+            close_step(TabId(2), &gone, DialogCheck::New),
+            Some(TabClose::Closed(gone.clone()))
+        );
+        assert_eq!(close_step(TabId(2), &still, DialogCheck::None), None);
+        assert_eq!(close_step(TabId(2), &still, DialogCheck::Unknown), None);
+        assert_eq!(
+            close_step(TabId(2), &TabRead::Unreadable, DialogCheck::New),
+            Some(TabClose::Blocked)
+        );
+        assert_eq!(
+            close_step(TabId(2), &TabRead::Unreadable, DialogCheck::None),
+            None
+        );
+    }
+
+    #[test]
+    fn close_outcome_classifies_evidence() {
+        let still = TabRead::Tabs(vec![t(1, "a", Some(true)), t(2, "b", Some(false))]);
+        assert_eq!(
+            close_outcome(TabId(2), &still, DialogCheck::None),
+            TabClose::Failed
+        );
+        assert_eq!(
+            close_outcome(TabId(2), &still, DialogCheck::Unknown),
+            TabClose::Unsure
+        );
+        assert_eq!(
+            close_outcome(TabId(2), &TabRead::Unreadable, DialogCheck::None),
+            TabClose::Unsure
+        );
+    }
+
+    #[test]
+    fn tab_table_assigns_by_equality() {
+        let (a, b, c, d) = (vec![1, 1], vec![2], vec![3, 3, 3], vec![4]);
+        let mut table: TabTable<Vec<i32>> = TabTable::new();
+        table.begin(1);
+        assert_eq!(
+            n(table.assign(1, 7, vec![a.clone(), b.clone(), c.clone()], same)),
+            [1, 2, 3]
+        );
+        assert_eq!(
+            n(table.assign(1, 7, vec![a.clone(), c.clone(), b.clone()], same)),
+            [1, 3, 2]
+        );
+        // 关 b 后在原位新开 d：新号。
+        assert_eq!(
+            n(table.assign(1, 7, vec![a.clone(), d.clone(), c.clone()], same)),
+            [1, 4, 3]
+        );
+        // 前缀相同、长度不同的数组不是同一个元素。
+        assert_eq!(n(table.assign(1, 7, vec![vec![1, 1, 1]], same)), [5]);
+        table.begin(2);
+        assert_eq!(n(table.assign(2, 7, vec![a, b, c], same)), [6, 7, 8]);
+    }
+
+    #[test]
+    fn duplicate_elements_in_one_read_share_id() {
+        let (a, b) = (vec![1], vec![2]);
+        let mut table: TabTable<Vec<i32>> = TabTable::new();
+        table.begin(1);
+        let ids = table
+            .assign(1, 7, vec![a.clone(), a.clone(), b.clone()], same)
+            .unwrap();
+        assert_eq!(ids[0], ids[1]);
+        assert_ne!(ids[0], ids[2]);
+        let tabs = ids
+            .iter()
+            .map(|&id| TabInfo {
+                id,
+                title: "x".into(),
+                active: Some(id == ids[2]),
+            })
+            .collect();
+        assert_eq!(checked(tabs), TabRead::Unreadable);
+        // 重复的 a 没有追加：表里只有 a、b 两个元素。
+        assert_eq!(table.windows[0].1.len(), 2);
+        assert_eq!(
+            table.assign(1, 7, vec![a, b], same).unwrap(),
+            vec![ids[0], ids[2]]
+        );
+    }
+
+    #[test]
+    fn invalid_read_keeps_live_ids() {
+        let (ea, eb) = (vec![1], vec![2]);
+        let mut table: TabTable<Vec<i32>> = TabTable::new();
+        table.begin(1);
+        assert_eq!(
+            n(table.assign(1, 7, vec![ea.clone(), eb.clone()], same)),
+            [1, 2]
+        );
+        // 中间帧只读到 A，且 A 不是当前：读不全，继续轮询。
+        assert_eq!(n(table.assign(1, 7, vec![ea.clone()], same)), [1]);
+        let mid = checked(vec![t(1, "A", Some(false))]);
+        assert_eq!(mid, TabRead::Unreadable);
+        assert_eq!(close_step(TabId(2), &mid, DialogCheck::None), None);
+        // 恢复帧仍是 1、2：B 没有换号，不得判为已关闭。
+        assert_eq!(n(table.assign(1, 7, vec![ea.clone(), eb], same)), [1, 2]);
+        let back = checked(vec![t(1, "A", Some(false)), t(2, "B", Some(true))]);
+        assert_eq!(close_step(TabId(2), &back, DialogCheck::None), None);
+        // 正例：只剩 A 且 A 为当前。
+        assert_eq!(n(table.assign(1, 7, vec![ea], same)), [1]);
+        let only = checked(vec![t(1, "A", Some(true))]);
+        assert!(matches!(
+            close_step(TabId(2), &only, DialogCheck::None),
+            Some(TabClose::Closed(_))
+        ));
+    }
+
+    #[test]
+    fn stale_assign_leaves_table() {
+        let (a, b, c) = (vec![1], vec![2], vec![3]);
+        let mut table: TabTable<Vec<i32>> = TabTable::new();
+        table.begin(1);
+        assert_eq!(
+            n(table.assign(1, 7, vec![a.clone(), b.clone(), c.clone()], same)),
+            [1, 2, 3]
+        );
+        table.begin(2);
+        assert_eq!(
+            n(table.assign(2, 7, vec![a.clone(), b.clone(), c.clone()], same)),
+            [4, 5, 6]
+        );
+        assert_eq!(
+            table.assign(1, 7, vec![vec![7], vec![8], vec![9]], same),
+            None
+        );
+        assert_eq!(n(table.assign(2, 7, vec![a, c, b], same)), [4, 6, 5]);
+    }
+}

@@ -266,6 +266,20 @@ labels! {
     CATEGORY_SIZE => "缩放", "Size";
     CATEGORY_EDGES => "贴边", "Edges";
     CATEGORY_DISPLAYS => "显示器", "Displays";
+    TABS_HINT => "选择  Enter 切换  W 关闭标签页  Esc 取消", "Select  Enter Switch  W Close tab  Esc Cancel";
+    FALLBACK_HINT => "选择  Enter 切换窗口  Esc 取消", "Select  Enter Switch window  Esc Cancel";
+    TABS_UNAVAILABLE => "无法读取标签页，本次只切换窗口。", "Tabs unavailable. Switching windows only.";
+    TABS_PARTIAL => "部分标签页不可用", "Some tabs are unavailable.";
+    CONFIRM_ACTIVE_TAB => "再按 W 关闭当前标签页", "Press W again to close the active tab";
+    CONFIRM_WINDOW_TAB => "再按 W 关闭此标签页和所在窗口", "Press W again to close this tab and its window";
+    CONFIRM_FINAL_TAB => "再按 W 关闭最后一个标签页和窗口", "Press W again to close the last tab and window";
+    TAB_CLOSING => "正在关闭标签页…", "Closing tab…";
+    TAB_CLOSE_FAILED => "未能关闭标签页，请在浏览器中检查。", "Couldn’t close the tab. Check the browser.";
+    TAB_CLOSE_UNAVAILABLE => "这一项不能在这里关闭，请切过去后在浏览器中关闭。", "This item can’t be closed here. Switch to it and close it in the browser.";
+    TABS_CHANGED => "标签页已变化，未关闭。请重新选择。", "Tabs changed. Nothing closed. Select again.";
+    CURRENT_WINDOW => "当前窗口", "Current window";
+    TAB_ACTIVE => "当前", "Active";
+    ONE_TAB => "1 个标签页", "1 tab";
 }
 
 // 将参数显式传给两个格式串，任一译文漏参、错用占位符都会编译失败。
@@ -361,6 +375,10 @@ messages! {
     multiple_keys(text: &str) => "「{text}」包含多个主键", "“{text}” contains more than one main key";
     duplicate_mod(text: &str, part: &str) => "「{text}」重复了修饰键「{part}」", "“{text}” repeats modifier “{part}”";
     missing_key(text: &str) => "「{text}」缺少主键", "“{text}” has no main key";
+    tabs_heading(app: &str) => "{app} 标签页", "{app} tabs";
+    tab_window(n: usize) => "窗口 {n}", "Window {n}";
+    tab_count(n: usize) => "{n} 个标签页", "{n} tabs";
+    untitled_tab(n: usize) => "标签页 {n}", "Tab {n}";
 }
 
 impl Lang {

@@ -11,8 +11,8 @@ pub use tabtile_core::geometry::{Display, Rect};
 pub use tabtile_core::hover_focus::HoverFocusSettings;
 pub use tabtile_core::repeat::WindowKey;
 pub use tabtile_core::switcher::{
-    ActionKey, AppId, AppRecord, Exception, ItemId, NavKey, NoIntercept, OverlayModel, Snapshot,
-    TriggerSpec, WindowRecord,
+    ActionKey, AppId, AppRecord, Browser, Exception, ItemId, NavKey, NoIntercept, OverlayModel,
+    Snapshot, TabClose, TabId, TabInfo, TabRead, TabRef, TabTarget, TriggerSpec, WindowRecord,
 };
 
 #[cfg(target_os = "macos")]
