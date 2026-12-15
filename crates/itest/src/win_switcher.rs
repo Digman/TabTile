@@ -3078,11 +3078,143 @@ fn thumb_cases(c: &mut Cases, display: &tabtile_platform::Display) {
 
 /// 被测浏览器（Windows）：标签读取用的种类、可执行文件、快照里的应用文件名与独立用户数据目录名。
 #[derive(Clone, Copy)]
-struct TabBrowser {
-    browser: tabtile_platform::Browser,
+pub(crate) struct TabBrowser {
+    pub(crate) browser: tabtile_platform::Browser,
     exe: &'static str,
     file: &'static str,
     profile: &'static str,
+}
+
+/// 按子命令参数选被测浏览器：`chrome`、`edge`；其他为 None。
+pub(crate) fn tab_app(name: Option<&str>) -> Option<TabBrowser> {
+    use tabtile_platform::Browser;
+    match name? {
+        "chrome" => Some(TabBrowser {
+            browser: Browser::Chrome,
+            exe: r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+            file: "chrome.exe",
+            profile: "chrome-profile",
+        }),
+        "edge" => Some(TabBrowser {
+            browser: Browser::Edge,
+            exe: r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+            file: "msedge.exe",
+            profile: "edge-profile",
+        }),
+        _ => None,
+    }
+}
+
+/// 快照里该浏览器的全部窗口键。
+pub(crate) fn known_windows(app: TabBrowser) -> Vec<u64> {
+    browser_windows(app).into_iter().map(|(k, _)| k).collect()
+}
+
+/// 端到端用例的测试窗口：用独立用户数据目录新开窗口打开 `pages`，返回进程号与窗口键。
+pub(crate) fn open_test_window(app: TabBrowser, pages: &[&str]) -> Option<(u32, u64)> {
+    let mut ours = Vec::new();
+    let key = open_tabs(app, pages, &mut ours)?;
+    let pid = snapshot()
+        .0
+        .windows
+        .iter()
+        .find(|w| w.key == key)
+        .map(|w| w.pid)?;
+    Some((pid, key))
+}
+
+/// 窗口 `key` 里是否有离开确认框（类名为 `DialogClientView` 的元素）。在新线程里初始化 MTA 查找，查不到或出错为 false。
+pub(crate) fn dialog_open(_app: TabBrowser, _pid: u32, key: u64) -> bool {
+    /// 在已初始化 COM 的线程里查找窗口子树中的确认框。
+    fn find(key: u64) -> windows::core::Result<bool> {
+        use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+        use windows::Win32::System::Variant::VARIANT;
+        use windows::Win32::UI::Accessibility::{
+            CUIAutomation, IUIAutomation, TreeScope_Descendants, UIA_ClassNamePropertyId,
+        };
+        // SAFETY: 调用方已在本线程初始化 COM；只读查询，接口在返回前释放。
+        unsafe {
+            let auto: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
+            let root = auto.ElementFromHandle(key_hwnd(key))?;
+            let cond = auto.CreatePropertyCondition(
+                UIA_ClassNamePropertyId,
+                &VARIANT::from("DialogClientView"),
+            )?;
+            Ok(root.FindFirst(TreeScope_Descendants, &cond).is_ok())
+        }
+    }
+    std::thread::spawn(move || {
+        use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
+        // SAFETY: 本线程初始化 MTA，查找结束、接口释放后反初始化。
+        if unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_err() {
+            return false;
+        }
+        let found = find(key).unwrap_or(false);
+        // SAFETY: 与上面成功的 CoInitializeEx 配对。
+        unsafe { CoUninitialize() };
+        found
+    })
+    .join()
+    .unwrap_or(false)
+}
+
+/// 在前台窗口 `key` 的网页区域点一下，让页面取得用户激活（离开确认只对激活过的页面生效）：前台不是它、点击点不在
+/// 显示器工作区内、或点下方的顶层窗口不是它时不点击，返回 false。
+pub(crate) fn activate_page(key: u64) -> bool {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromPoint,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor, WindowFromPoint};
+    let wa = key_hwnd(key);
+    if !is_front(wa) {
+        return false;
+    }
+    let r = window_rect(wa);
+    let (x, y) = (r.x + r.w / 2, r.y + r.h * 2 / 3);
+    let pt = POINT { x, y };
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: 只读查询点击点所在显示器的工作区与点下方的顶层窗口，结构体有效。
+    let ok = unsafe {
+        let mon = MonitorFromPoint(pt, MONITOR_DEFAULTTONULL);
+        !mon.is_invalid()
+            && GetMonitorInfoW(mon, &mut info).as_bool()
+            && (info.rcWork.left..info.rcWork.right).contains(&x)
+            && (info.rcWork.top..info.rcWork.bottom).contains(&y)
+            && GetAncestor(WindowFromPoint(pt), GA_ROOT) == wa
+    };
+    if ok {
+        click_at(x, y);
+    }
+    ok
+}
+
+/// 以调试方式挂起的测试浏览器进程：析构时结束调试，进程恢复运行。必须在挂起它的线程里析构（调试关系属于该线程）。
+pub(crate) struct Paused(u32);
+
+impl Drop for Paused {
+    fn drop(&mut self) {
+        // SAFETY: 结束本线程对该进程的调试，被调试进程恢复运行。
+        let _ =
+            unsafe { windows::Win32::System::Diagnostics::Debug::DebugActiveProcessStop(self.0) };
+    }
+}
+
+/// 用 `DebugActiveProcess` 挂起测试浏览器进程 `pid`，并立即设为本进程退出时不结束它（中途退出时它随调试关系解除而恢复）；
+/// 挂起失败时为 None。
+pub(crate) fn pause_process(pid: u32) -> Option<Paused> {
+    use windows::Win32::System::Diagnostics::Debug::{
+        DebugActiveProcess, DebugSetProcessKillOnExit,
+    };
+    // SAFETY: 只挂起本测试打开的浏览器进程；调试关系由返回的 Paused 在同一线程解除。
+    unsafe {
+        DebugActiveProcess(pid).ok()?;
+        let _ = DebugSetProcessKillOnExit(false);
+    }
+    Some(Paused(pid))
 }
 
 /// 窗口键对应的句柄。
@@ -3160,7 +3292,7 @@ fn open_tabs(app: TabBrowser, pages: &[&str], ours: &mut Vec<u64>) -> Option<u64
 }
 
 /// 阻塞读窗口 `key` 的标签（平台在自己的 MTA 线程里读），返回读数与耗时。
-fn read_tabs_of(app: TabBrowser, key: u64) -> (tabtile_platform::TabRead, Duration) {
+pub(crate) fn read_tabs_of(app: TabBrowser, key: u64) -> (tabtile_platform::TabRead, Duration) {
     let start = Instant::now();
     let r = tabtile_platform::tabs_blocking(crate::tab_smoke::TAB_TOKEN, app.browser, key);
     (r, start.elapsed())
@@ -3177,7 +3309,7 @@ fn close_tab_now(
 }
 
 /// 阻塞选中窗口 `window` 里身份为 `id` 的标签，返回是否已核实。
-fn select_tab_now(app: TabBrowser, window: u64, id: tabtile_platform::TabId) -> bool {
+pub(crate) fn select_tab_now(app: TabBrowser, window: u64, id: tabtile_platform::TabId) -> bool {
     tabtile_platform::switch_tab_blocking(
         crate::tab_smoke::TAB_TOKEN,
         app.browser,
@@ -3404,24 +3536,9 @@ fn mode_boxes(px: &[[u8; 4]], w: usize, h: usize) -> Option<Vec<bool>> {
 /// Web accessibility 与 Extended properties 两项开关都保持关闭。每行结果为 `case:` 行，最后
 /// 输出 `tabs-smoke: N ok, M fail`；无论成败都关闭本次打开的窗口，关不掉时结束这个测试实例。
 pub fn tabs_smoke(args: &[String]) -> bool {
-    use tabtile_platform::Browser;
-    let app = match args.first().map(String::as_str) {
-        Some("chrome") => TabBrowser {
-            browser: Browser::Chrome,
-            exe: r"C:\Program Files\Google\Chrome\Application\chrome.exe",
-            file: "chrome.exe",
-            profile: "chrome-profile",
-        },
-        Some("edge") => TabBrowser {
-            browser: Browser::Edge,
-            exe: r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
-            file: "msedge.exe",
-            profile: "edge-profile",
-        },
-        other => {
-            out!("tabs-smoke: 未知浏览器 {other:?}");
-            return false;
-        }
+    let Some(app) = tab_app(args.first().map(String::as_str)) else {
+        out!("tabs-smoke: 未知浏览器 {:?}", args.first());
+        return false;
     };
     harness::run(move || {
         let mut t = crate::tab_smoke::Tally::new();
@@ -3447,7 +3564,7 @@ pub fn tabs_smoke(args: &[String]) -> bool {
 }
 
 /// 关闭本次打开的窗口；1.5 秒后仍有剩下的（例如浏览器弹出“关闭全部标签页”确认），结束这些窗口所属的测试实例进程。
-fn close_test_windows(ours: &[u64]) {
+pub(crate) fn close_test_windows(ours: &[u64]) {
     use tabtile_platform::{ActionKey, ItemId};
     for &key in ours {
         on_main(move |_| {

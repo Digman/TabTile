@@ -24,6 +24,7 @@ mod numbers;
 mod record;
 mod settings;
 mod switcher;
+mod switcher_tabs;
 mod tab_smoke;
 mod timer;
 #[cfg(windows)]
@@ -164,6 +165,7 @@ fn main() -> ExitCode {
         Some("reopen-smoke") => login::reopen_smoke(),
         Some("switcher") => switcher::switcher(),
         Some("switcher-group") => switcher::switcher_group(&args[1..]),
+        Some("switcher-tabs") => switcher_tabs::switcher_tabs(&args[1..]),
         Some("metrics-config") => switcher::metrics_config(&args[1..]),
         Some("metrics-drive") => switcher::metrics_drive(&args[1..]),
         Some("metrics-wiggle") => hover::metrics_wiggle(&args[1..]),

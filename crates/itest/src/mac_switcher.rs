@@ -2422,12 +2422,40 @@ fn window_at(x: i32, y: i32) -> String {
     "none".into()
 }
 
-/// 被测浏览器：标签读取用的种类、bundle id 与 `open -a` 用的应用名。
+/// 被测浏览器：标签读取用的种类、bundle id、`open -a` 用的应用名与端到端用例的独立用户数据目录名（Safari 不用）。
 #[derive(Clone, Copy)]
-struct TabApp {
-    browser: tabtile_platform::Browser,
+pub(crate) struct TabApp {
+    pub(crate) browser: tabtile_platform::Browser,
     bundle: &'static str,
     name: &'static str,
+    profile: &'static str,
+}
+
+/// 按子命令参数选被测浏览器：`chrome`、`edge`、`safari`；其他为 None。
+pub(crate) fn tab_app(name: Option<&str>) -> Option<TabApp> {
+    use tabtile_platform::Browser;
+    let (browser, bundle, name, profile) = match name? {
+        "chrome" => (
+            Browser::Chrome,
+            "com.google.Chrome",
+            "Google Chrome",
+            "chrome-profile",
+        ),
+        "edge" => (
+            Browser::Edge,
+            "com.microsoft.edgemac",
+            "Microsoft Edge",
+            "edge-profile",
+        ),
+        "safari" => (Browser::Safari, "com.apple.Safari", "Safari", ""),
+        _ => return None,
+    };
+    Some(TabApp {
+        browser,
+        bundle,
+        name,
+        profile,
+    })
 }
 
 /// 浏览器正在运行的进程号。
@@ -2450,7 +2478,7 @@ fn browser_windows(pid: i32) -> Vec<(u64, String)> {
 }
 
 /// 浏览器当前的全部窗口键（没运行时为空）。
-fn known_windows(app: TabApp) -> Vec<u64> {
+pub(crate) fn known_windows(app: TabApp) -> Vec<u64> {
     bundle_pid(app.bundle)
         .map(|pid| browser_windows(pid).into_iter().map(|(k, _)| k).collect())
         .unwrap_or_default()
@@ -2576,7 +2604,7 @@ fn focused_subrole(pid: i32) -> String {
 }
 
 /// 在主线程用驱动的会话号读窗口 `key` 的标签，返回读数与耗时。
-fn read_tab_window(app: TabApp, key: u64) -> (tabtile_platform::TabRead, Duration) {
+pub(crate) fn read_tab_window(app: TabApp, key: u64) -> (tabtile_platform::TabRead, Duration) {
     on_main(move |_| {
         let start = Instant::now();
         let r = tabtile_platform::tabs_blocking(TAB_TOKEN, app.browser, key);
@@ -2603,30 +2631,199 @@ fn raise_window(key: u64) {
     });
 }
 
+/// 在主线程阻塞选中窗口 `window` 里身份为 `id` 的标签，返回是否已核实。
+pub(crate) fn select_tab_now(app: TabApp, window: u64, id: tabtile_platform::TabId) -> bool {
+    on_main(move |_| {
+        tabtile_platform::switch_tab_blocking(
+            TAB_TOKEN,
+            app.browser,
+            tabtile_platform::TabRef { window, id },
+            true,
+        )
+    })
+}
+
+/// 端到端用例的测试窗口，返回进程号与窗口键：Chrome、Edge 用测试页目录下的独立用户数据目录新开窗口打开 `pages`，
+/// 与用户自己的实例互不影响；Safari 没有窗口时直接打开这些页，已有窗口时经菜单新建窗口（第 1 个标签为起始页，
+/// 代替 `pages[0]`），再在其中打开其余页。
+pub(crate) fn open_test_window(app: TabApp, pages: &[&str]) -> Option<(u32, u64)> {
+    use tabtile_platform::Browser;
+    let known = known_windows(app);
+    let first = *pages.first()?;
+    let files = |list: &[&str]| -> Vec<String> {
+        let mut a = vec!["-a".to_owned(), app.name.to_owned()];
+        a.extend(list.iter().map(|n| tab_page(n)));
+        a
+    };
+    let found = if app.browser != Browser::Safari {
+        let mut args = vec![
+            "-na".to_owned(),
+            app.name.to_owned(),
+            "--args".to_owned(),
+            format!(
+                "--user-data-dir={}",
+                crate::tab_smoke::pages_dir().join(app.profile).display()
+            ),
+            "--no-first-run".to_owned(),
+            "--no-default-browser-check".to_owned(),
+            "--new-window".to_owned(),
+        ];
+        args.extend(pages.iter().map(|p| tab_url(p)));
+        open_tab_window(app, &args, &known, |t| t.starts_with(first))
+    } else if known.is_empty() {
+        // Safari 把这些文件开成同一窗口的标签，窗口标题是当前标签（通常是最后一页），按任一测试页认领。
+        open_tab_window(app, &files(pages), &known, |t| {
+            pages.iter().any(|p| t.starts_with(p))
+        })
+    } else {
+        let pid = bundle_pid(app.bundle)?;
+        if !safari_new_window(pid) {
+            return None;
+        }
+        // 只认焦点切到的那个新窗口：Safari 卡住过之后，快照里可能冒出它保留的已关窗口对象（窗口号不在 known 里）。
+        let mut w = None;
+        harness::wait_until(Duration::from_secs(10), || {
+            w = focused_key()
+                .filter(|k| !known.contains(k) && browser_windows(pid).iter().any(|(b, _)| b == k))
+                .map(|k| (pid, k));
+            w.is_some()
+        });
+        let w = w?;
+        if pages.len() > 1 {
+            let _ = std::process::Command::new("/usr/bin/open")
+                .args(files(&pages[1..]))
+                .status();
+        }
+        Some(w)
+    };
+    found.map(|(pid, key)| (pid as u32, key))
+}
+
+/// 关闭本次打开的窗口，等它们从快照里消失（最多 3 秒）。仍有剩下的（例如弹出离开确认）时报出来；属于 Chrome、Edge
+/// 测试实例（命令行带测试页目录）的结束该进程，Safari 是用户自己的进程，只报告。
+pub(crate) fn close_test_windows(keys: &[u64]) {
+    for &key in keys {
+        on_main(move |_| {
+            let _ = tabtile_platform::perform(
+                tabtile_platform::ActionKey::Close,
+                &tabtile_platform::ItemId::Window(key),
+            );
+        });
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    let left = || -> Vec<u32> {
+        let mut pids: Vec<u32> = snapshot()
+            .0
+            .windows
+            .iter()
+            .filter(|w| keys.contains(&w.key))
+            .map(|w| w.pid)
+            .collect();
+        pids.sort_unstable();
+        pids.dedup();
+        pids
+    };
+    if harness::wait_until(Duration::from_secs(3), || left().is_empty()) {
+        return;
+    }
+    let pids = left();
+    out!("diag: 有测试窗口没有关掉，所属进程 {pids:?}");
+    for pid in pids {
+        let command = std::process::Command::new("/bin/ps")
+            .args(["-o", "command=", "-p", &pid.to_string()])
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+            .unwrap_or_default();
+        if !command.contains("tt-tab-smoke") {
+            continue;
+        }
+        let _ = std::process::Command::new("/bin/kill")
+            .arg(pid.to_string())
+            .status();
+        if !harness::wait_until(Duration::from_secs(3), || !left().contains(&pid)) {
+            let _ = std::process::Command::new("/bin/kill")
+                .args(["-KILL", &pid.to_string()])
+                .status();
+        }
+    }
+    let gone = harness::wait_until(Duration::from_secs(3), || left().is_empty());
+    out!(
+        "diag: 测试窗口清理 {}",
+        if gone { "完成" } else { "仍有剩余" }
+    );
+}
+
+/// 浏览器进程 `pid` 是否有离开确认框（焦点窗口或任一窗口的子角色为 `AXDialog`）。
+pub(crate) fn dialog_open(_app: TabApp, pid: u32, _key: u64) -> bool {
+    let pid = pid as i32;
+    focused_subrole(pid) == "AXDialog"
+        || on_main(move |_| {
+            use objc2_application_services::AXUIElement;
+            // SAFETY: 为有效进程号创建应用元素。
+            let app = unsafe { AXUIElement::new_application(pid) };
+            ax_list(&app, "AXWindows")
+                .iter()
+                .any(|w| ax_text(w, "AXSubrole") == "AXDialog")
+        })
+}
+
+/// 在焦点窗口 `key` 的网页区域点一下，让页面取得用户激活（离开确认只对激活过的页面生效）：焦点窗口不是它、
+/// 或点击点不在任何显示器内时不点击，返回 false。
+pub(crate) fn activate_page(key: u64) -> bool {
+    let frame = on_main(|_| {
+        tabtile_platform::focused_window()
+            .and_then(|w| tabtile_platform::window_info(&w).ok())
+            .map(|i| (i.key, i.frame))
+    });
+    let Some((_, f)) = frame.filter(|(k, _)| *k == key) else {
+        return false;
+    };
+    let (x, y) = (f.x + f.w / 2, f.y + f.h * 2 / 3);
+    let on_screen = on_main(move |_| {
+        tabtile_platform::displays().iter().any(|d| {
+            (d.frame.x..d.frame.x + d.frame.w).contains(&x)
+                && (d.frame.y..d.frame.y + d.frame.h).contains(&y)
+        })
+    });
+    if !on_screen {
+        return false;
+    }
+    mouse_button(x, y, true, &[]);
+    mouse_button(x, y, false, &[]);
+    true
+}
+
+/// 被暂停的测试浏览器进程：析构时恢复运行。
+pub(crate) struct Paused(u32);
+
+impl Drop for Paused {
+    fn drop(&mut self) {
+        let _ = std::process::Command::new("/bin/kill")
+            .args(["-CONT", &self.0.to_string()])
+            .status();
+    }
+}
+
+/// 用 SIGSTOP 暂停测试浏览器进程 `pid`，先起一个 5 秒后无条件 SIGCONT 的保底进程（本进程中途退出也会恢复）；
+/// 暂停失败时为 None。
+pub(crate) fn pause_process(pid: u32) -> Option<Paused> {
+    std::process::Command::new("/bin/sh")
+        .args(["-c", &format!("sleep 5; kill -CONT {pid}")])
+        .spawn()
+        .ok()?;
+    let stopped = std::process::Command::new("/bin/kill")
+        .args(["-STOP", &pid.to_string()])
+        .status()
+        .is_ok_and(|s| s.success());
+    stopped.then_some(Paused(pid))
+}
+
 /// `tabs-smoke <chrome|edge|safari>` 子命令：在自己打开的测试窗口里验证标签读取、身份、切换、关闭与离开确认。
 /// 每行结果为 `case:` 行，最后输出 `tabs-smoke: N ok, M fail`；无论成败都关闭本次打开的窗口。
 pub fn tabs_smoke(args: &[String]) -> bool {
-    use tabtile_platform::Browser;
-    let app = match args.first().map(String::as_str) {
-        Some("chrome") => TabApp {
-            browser: Browser::Chrome,
-            bundle: "com.google.Chrome",
-            name: "Google Chrome",
-        },
-        Some("edge") => TabApp {
-            browser: Browser::Edge,
-            bundle: "com.microsoft.edgemac",
-            name: "Microsoft Edge",
-        },
-        Some("safari") => TabApp {
-            browser: Browser::Safari,
-            bundle: "com.apple.Safari",
-            name: "Safari",
-        },
-        other => {
-            out!("tabs-smoke: 未知浏览器 {other:?}");
-            return false;
-        }
+    let Some(app) = tab_app(args.first().map(String::as_str)) else {
+        out!("tabs-smoke: 未知浏览器 {:?}", args.first());
+        return false;
     };
     harness::run(move || {
         let mut t = Tally::new();

@@ -829,6 +829,9 @@ pub(crate) enum K {
     /// ` 键（第二套默认组合 Alt+`）。
     Grave,
     M,
+    Enter,
+    F,
+    H,
 }
 
 /// 受控配置的常驻程序实例：配置与日志路径、进程号。
@@ -1088,14 +1091,14 @@ fn shown_values(line: &str) -> Option<(u64, u64, u64)> {
 }
 
 /// 每 5ms 检查一次常驻程序的浮层是否可见，直到 `stop`；返回是否出现过可见。
-struct Watcher {
+pub(crate) struct Watcher {
     seen: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
     handle: std::thread::JoinHandle<()>,
 }
 
 impl Watcher {
-    fn start(pid: u32) -> Self {
+    pub(crate) fn start(pid: u32) -> Self {
         let (seen, stop) = (
             Arc::new(AtomicBool::new(false)),
             Arc::new(AtomicBool::new(false)),
@@ -1112,7 +1115,7 @@ impl Watcher {
         Watcher { seen, stop, handle }
     }
 
-    fn finish(self) -> bool {
+    pub(crate) fn finish(self) -> bool {
         self.stop.store(true, Ordering::SeqCst);
         let _ = self.handle.join();
         self.seen.load(Ordering::SeqCst)
@@ -2859,8 +2862,9 @@ pub(crate) mod plat {
         win_switcher::keys(&[(VK_ALT, down)]);
     }
 
-    pub fn tap(k: K) {
-        let vk = match k {
+    /// 键 `k` 的虚拟键码。
+    fn vk(k: K) -> u16 {
+        match k {
             K::Tab => 0x09,
             K::W => 0x57,
             K::Q => 0x51,
@@ -2868,9 +2872,20 @@ pub(crate) mod plat {
             K::Left => 0x25,
             K::Grave => 0xC0,
             K::M => 0x4D,
-        };
-        win_switcher::keys(&[(vk, true), (vk, false)]);
+            K::Enter => 0x0D,
+            K::F => 0x46,
+            K::H => 0x48,
+        }
+    }
+
+    pub fn tap(k: K) {
+        win_switcher::keys(&[(vk(k), true), (vk(k), false)]);
         std::thread::sleep(Duration::from_millis(40));
+    }
+
+    /// 按下即松开：按一下 `k` 后立即松开修饰键，三个事件之间不等待。
+    pub fn tap_release(k: K) {
+        win_switcher::keys(&[(vk(k), true), (vk(k), false), (VK_ALT, false)]);
     }
 
     /// 常驻程序 `pid` 的 `TabTileOverlay` 窗口是否可见。
@@ -3363,8 +3378,9 @@ pub(crate) mod plat {
         mac_switcher::key(OPT.0, down, flags, false);
     }
 
-    pub fn tap(k: K) {
-        let code = match k {
+    /// 键 `k` 的虚拟键码。
+    fn code(k: K) -> u16 {
+        match k {
             K::Tab => 0x30,
             K::W => 0x0D,
             K::Q => 0x0C,
@@ -3372,10 +3388,24 @@ pub(crate) mod plat {
             K::Left => 0x7B,
             K::Grave => 0x32,
             K::M => 0x2E,
-        };
+            K::Enter => 0x24,
+            K::F => 0x03,
+            K::H => 0x04,
+        }
+    }
+
+    pub fn tap(k: K) {
         let flags = FLAGS.load(Ordering::SeqCst);
-        mac_switcher::key(code, true, flags, false);
-        mac_switcher::key(code, false, flags, false);
+        mac_switcher::key(code(k), true, flags, false);
+        mac_switcher::key(code(k), false, flags, false);
+    }
+
+    /// 按下即松开：按一下 `k` 后立即松开修饰键，三个事件之间不等待。
+    pub fn tap_release(k: K) {
+        let flags = FLAGS.load(Ordering::SeqCst);
+        mac_switcher::key(code(k), true, flags, false);
+        mac_switcher::key(code(k), false, flags, false);
+        hold(false);
     }
 
     /// 常驻程序 `pid` 是否有层级 101（NSPopUpMenuWindowLevel）的屏上窗口。

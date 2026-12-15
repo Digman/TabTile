@@ -57,6 +57,7 @@ pub(crate) fn write_tab_pages() -> std::io::Result<()> {
         ("tt-tab-3", "<h1>tt-tab-3</h1>"),
         ("tt-tab-4", "<h1>tt-tab-4</h1>"),
         ("tt-tab-5", "<h1>tt-tab-5</h1>"),
+        ("tt-tab-6", "<h1>tt-tab-6</h1>"),
         ("tt-tab-a11y", "<h1>tt-tab-a11y</h1>"),
     ];
     for (name, body) in pages {
