@@ -3158,8 +3158,8 @@ pub(crate) fn dialog_open(_app: TabBrowser, _pid: u32, key: u64) -> bool {
     .unwrap_or(false)
 }
 
-/// 在前台窗口 `key` 的网页区域点一下，让页面取得用户激活（离开确认只对激活过的页面生效）：前台不是它、点击点不在
-/// 显示器工作区内、或点下方的顶层窗口不是它时不点击，返回 false。
+/// 在前台窗口 `key` 的网页区域点一下，让页面得到一次点击激活（离开确认只对激活过的页面生效）：前台不是它、点击点
+/// 不在显示器工作区内、或点下方的顶层窗口不是它时不点击，返回 false。
 pub(crate) fn activate_page(key: u64) -> bool {
     use windows::Win32::Foundation::POINT;
     use windows::Win32::Graphics::Gdi::{
@@ -3504,9 +3504,9 @@ fn a11y_shot(app: TabBrowser, stage: &str, ours: &mut Vec<u64>) -> Option<Vec<bo
         out!("diag: a11y {stage} 前台已变，未截图");
         return None;
     }
-    let path = format!(r"\\Mac\xwlogs\tabs-a11y-{stage}.bmp");
+    let path = crate::shot_dir().join(format!("tabs-a11y-{stage}.bmp"));
     let px = capture(top);
-    let saved = save_bmp(&path, top.w, top.h, &px).is_ok();
+    let saved = save_bmp(&path.to_string_lossy(), top.w, top.h, &px).is_ok();
     let modes = mode_boxes(&px, top.w as usize, top.h as usize);
     out!(
         "diag: a11y {stage} saved={saved} {}x{} modes={modes:?}",

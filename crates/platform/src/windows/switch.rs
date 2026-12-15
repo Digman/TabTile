@@ -55,7 +55,7 @@ pub fn activate(item: &ItemId) -> Result<(), PlatformError> {
 
 /// 把同一应用的其他窗口排到刚激活的代表窗口 `front` 之后（`keys` 从前到后）：按逆序逐个插在 `front` 之后，
 /// 结果保持 `keys` 的先后，但不同线程的窗口各自异步处理，彼此先后不保证。已关闭、最小化、已无响应或确定不在当前虚拟桌面的窗口跳过。
-/// 插在已激活的 `front` 之后，是因为后台进程直接置顶排不到前台窗口前面（2026-12-14 实测）；用 `SWP_ASYNCWINDOWPOS` 投递，
+/// 插在已激活的 `front` 之后，是因为后台进程直接置顶排不到前台窗口前面（实测）；用 `SWP_ASYNCWINDOWPOS` 投递，
 /// 不等目标窗口处理，停住的窗口不会卡住主线程。必须在主线程调用（虚拟桌面查询在主线程初始化）。
 pub fn raise_behind(front: WindowKey, keys: &[WindowKey]) {
     let front = HWND(front as usize as *mut _);

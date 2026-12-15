@@ -446,7 +446,7 @@ pub(crate) fn tabs_overlay_cases(c: &mut Cases) {
     );
 
     // tabs-long：长标题（中间省略）、同名、空标题（显示为“标签页 n”）。
-    let long = "多语言排版与不同显示比例下的列表视口行为走查记录，以及键盘导航与焦点管理的逐项核对结果和后续改进计划 · 定稿";
+    let long = "多语言排版与不同显示比例下的列表视口行为走查记录，以及键盘导航与焦点管理的逐项核对结果和后续改进方向 · 定稿";
     let w1: Vec<String> = [long, "重复的标题", "重复的标题", ""]
         .iter()
         .map(|s| (*s).to_owned())
@@ -786,12 +786,8 @@ fn tabs_shot(name: &str, m: &tabtile_core::switcher::OverlayModel) {
         let _ = m;
         if let Some(r) = harness::on_main(|_| tabtile_platform::overlay_frame()) {
             let px = crate::win_switcher::capture(r);
-            let _ = crate::win_switcher::save_bmp(
-                &format!(r"\\Mac\xwlogs\shots-{name}.bmp"),
-                r.w,
-                r.h,
-                &px,
-            );
+            let path = crate::shot_dir().join(format!("shots-{name}.bmp"));
+            let _ = crate::win_switcher::save_bmp(&path.to_string_lossy(), r.w, r.h, &px);
         }
     }
 }

@@ -129,7 +129,7 @@ struct TabList {
     tabs: TabSession,
     shown: bool,
     first_row: usize,
-    /// 用户用滚轮把选中项滚出了视口：排布暂不跟随选中项，改选后清除。
+    /// 选中项被滚轮滚出了视口：排布暂不跟随选中项，改选后清除。
     scrolled_off: bool,
     /// W 的按键时刻下限：操作对象或确认阶段首次可见那一帧的可见时刻。
     w_floor: u64,

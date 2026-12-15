@@ -240,7 +240,8 @@ impl Ctx {
         Some((f, plat::display_scale(f)))
     }
 
-    /// 只截浮层面板：macOS 存 `/tmp/tt-diag/shots/<name>.png`，Windows 存 `\\Mac\xwlogs\shots-<name>.bmp`。
+    /// 只截浮层面板：macOS 存 `/tmp/tt-diag/shots/<name>.png`，Windows 存到截图目录（见 `shot_dir`）的
+    /// `shots-<name>.bmp`。
     fn shot(&self, name: &str) {
         let Some((x, y, w, h)) = plat::overlay_frame(self.tt()) else {
             return;
@@ -258,12 +259,8 @@ impl Ctx {
         {
             let r = tabtile_platform::Rect { x, y, w, h };
             let px = crate::win_switcher::capture(r);
-            let _ = crate::win_switcher::save_bmp(
-                &format!(r"\\Mac\xwlogs\shots-{name}.bmp"),
-                w,
-                h,
-                &px,
-            );
+            let path = crate::shot_dir().join(format!("shots-{name}.bmp"));
+            let _ = crate::win_switcher::save_bmp(&path.to_string_lossy(), w, h, &px);
         }
     }
 

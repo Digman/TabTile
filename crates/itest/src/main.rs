@@ -35,6 +35,16 @@ mod win_switcher;
 /// 结果日志文件（`--log` 指定时）。
 static LOG: Mutex<Option<File>> = Mutex::new(None);
 
+/// `--log` 文件所在的目录（指定时）。
+#[cfg(windows)]
+static LOG_DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+/// Windows 截图的存放目录：与 `--log` 文件放在一起，没指定 `--log` 时为临时目录。
+#[cfg(windows)]
+pub fn shot_dir() -> std::path::PathBuf {
+    LOG_DIR.get().cloned().unwrap_or_else(std::env::temp_dir)
+}
+
 /// 输出一行：写标准输出（忽略错误：GUI 程序的管道可能已关闭）并追加到日志文件。
 pub fn line(text: &str) {
     let _ = writeln!(std::io::stdout(), "{text}");
@@ -135,6 +145,10 @@ fn main() -> ExitCode {
         if let Some(path) = args.get(i + 1) {
             *LOG.lock().expect("日志锁") =
                 OpenOptions::new().create(true).append(true).open(path).ok();
+            #[cfg(windows)]
+            if let Some(dir) = std::path::Path::new(path).parent() {
+                let _ = LOG_DIR.set(dir.to_path_buf());
+            }
         }
         args.drain(i..(i + 2).min(args.len()));
     }

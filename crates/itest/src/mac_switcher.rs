@@ -2764,8 +2764,8 @@ pub(crate) fn dialog_open(_app: TabApp, pid: u32, _key: u64) -> bool {
         })
 }
 
-/// 在焦点窗口 `key` 的网页区域点一下，让页面取得用户激活（离开确认只对激活过的页面生效）：焦点窗口不是它、
-/// 或点击点不在任何显示器内时不点击，返回 false。
+/// 在焦点窗口 `key` 的网页区域点一下，让页面得到一次点击激活（离开确认只对激活过的页面生效）：焦点窗口不是
+/// 它、或点击点不在任何显示器内时不点击，返回 false。
 pub(crate) fn activate_page(key: u64) -> bool {
     let frame = on_main(|_| {
         tabtile_platform::focused_window()
