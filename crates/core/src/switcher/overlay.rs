@@ -3,10 +3,13 @@
 use super::layout::{DEFAULT_ASPECT, FOOTER_GAP, LINE_H, PanelLayout, TITLE_GAP, TITLE_H};
 use super::model::{AppId, Badge, ItemId};
 use super::session::Session;
+use super::tab_session::{ConfirmKind, TabSession};
+use super::tabs::Browser;
 use super::{OverlayPosition, Style};
 use crate::geometry::{Display, Rect};
-use crate::i18n::{self, Lang};
+use crate::i18n::{self, Label, Lang};
 use crate::repeat::WindowKey;
+use unicode_segmentation::UnicodeSegmentation;
 
 /// 图标格边长（逻辑单位）：图标 150 加四周留白。
 pub const TILE: f64 = 170.0;
@@ -89,6 +92,48 @@ pub struct OverlayModel {
     pub layout: Option<PanelLayout>,
     /// 本次会话允许截取或挂缩略图（缩略图样式且已授权）；由控制器填写。
     pub capture: bool,
+    /// 标签列表的内容；窗口与应用列表为 None。
+    pub tabs: Option<TabsView>,
+    /// 平台在底部按键提示文字前画上下两个箭头（标签列表与其回退的窗口列表；文案里不含箭头）。
+    pub arrows: bool,
+    /// 面板上沿距显示器上沿的逻辑距离（标签列表首次显示后固定）；None 时平台照旧居中。
+    pub top: Option<f64>,
+}
+
+/// 标签列表的面板内容：顶部标题行左侧为 `heading`、右侧为 `position`，下面逐行为 `lines`。
+#[derive(Clone, Debug, PartialEq)]
+pub struct TabsView {
+    pub heading: String,
+    pub position: String,
+    pub lines: Vec<TabLine>,
+}
+
+/// 标签列表的一行。
+#[derive(Clone, Debug, PartialEq)]
+pub enum TabLine {
+    /// 段头（多个窗口时每段一行）：窗口名与标签数；窗口项的计数为空串，不画。
+    Section { label: String, count: String },
+    /// 一个标签或窗口项：`tile` 为 `OverlayModel::tiles` 下标，`number` 为段内序号（窗口项为 None），
+    /// `active` 只在已知是所在窗口的当前标签时为真（当前未知与窗口项都不画对勾）。
+    Tab {
+        tile: usize,
+        number: Option<usize>,
+        active: bool,
+    },
+}
+
+/// 标签列表除会话本身以外的显示条件。
+pub struct TabsChrome<'a> {
+    /// 浏览器的应用标识（取图标）。
+    pub app: &'a str,
+    pub browser: Browser,
+    pub show_hints: bool,
+    /// 有关闭在进行中。
+    pub busy: bool,
+    /// 底部一行的提示（如部分标签不可用）；确认与关闭中的文案优先。
+    pub notice: Option<Label>,
+    /// 面板上沿，见 `OverlayModel::top`。
+    pub top: Option<f64>,
 }
 
 /// 角标文字。
@@ -203,7 +248,130 @@ pub fn overlay_model(
         style,
         layout: None,
         capture: false,
+        tabs: None,
+        arrows: false,
+        top: None,
     }
+}
+
+/// 由标签会话算出浮层内容：标题列表样式，每个标签（或窗口项）一项，多个窗口时每段前有段头。
+/// 底部一行依次取确认文案、关闭中、`notice`，与按键提示开关无关；`show_hints` 只决定常规按键提示。
+/// 排布（`layout`）由控制器按 `tabs_layout` 填写。
+pub fn tabs_overlay_model(
+    t: &TabSession,
+    c: &TabsChrome,
+    display: &Display,
+    lang: Lang,
+) -> OverlayModel {
+    let multi = t.windows().len() > 1;
+    let mut tiles = Vec::with_capacity(t.tab_count());
+    let mut lines = Vec::new();
+    for w in t.windows() {
+        if multi {
+            let label = if w.current {
+                i18n::CURRENT_WINDOW.text(lang).to_owned()
+            } else {
+                lang.tab_window(w.number)
+            };
+            let count = match w.tabs.len() {
+                _ if w.entry => String::new(),
+                1 => i18n::ONE_TAB.text(lang).to_owned(),
+                n => lang.tab_count(n),
+            };
+            lines.push(TabLine::Section { label, count });
+        }
+        for (i, tab) in w.tabs.iter().enumerate() {
+            let title = match tab.title.as_str() {
+                "" if w.entry => lang.tab_window(w.number),
+                "" => lang.untitled_tab(i + 1),
+                title => title.to_owned(),
+            };
+            lines.push(TabLine::Tab {
+                tile: tiles.len(),
+                number: (!w.entry).then_some(i + 1),
+                active: !w.entry && tab.active == Some(true),
+            });
+            tiles.push(Tile {
+                app: c.app.to_owned(),
+                app_name: c.browser.name().to_owned(),
+                badge: None,
+                dimmed: false,
+                title,
+                window: None,
+                aspect: DEFAULT_ASPECT,
+                other_desktop: false,
+                windows: 1,
+            });
+        }
+    }
+    let confirm = t.confirm().map(|kind| match kind {
+        ConfirmKind::Active => i18n::CONFIRM_ACTIVE_TAB,
+        ConfirmKind::WindowLast => i18n::CONFIRM_WINDOW_TAB,
+        ConfirmKind::Final => i18n::CONFIRM_FINAL_TAB,
+    });
+    let prompt = confirm
+        .or(c.busy.then_some(i18n::TAB_CLOSING))
+        .or(c.notice)
+        .map(|l| l.text(lang).to_owned());
+    OverlayModel {
+        lang,
+        selected: t.selected(),
+        columns: 1,
+        title: String::new(),
+        hint: c.show_hints.then(|| i18n::TABS_HINT.text(lang)),
+        prompt,
+        screen: display.frame,
+        scale: display.scale,
+        style: Style::List,
+        layout: None,
+        capture: false,
+        tabs: Some(TabsView {
+            heading: lang.tabs_heading(c.browser.name()),
+            position: format!("{} / {}", t.selected() + 1, tiles.len()),
+            lines,
+        }),
+        tiles,
+        arrows: true,
+        top: c.top,
+    }
+}
+
+/// 中间省略：放得下原样返回；否则保留不超过 `max_w` 四分之一的结尾，再取能放下的最长开头，中间接“…”；
+/// 连“…”都放不下时返回“…”。按扩展字符簇切分，不切开组合字符与表情。`measure` 给出一段文字的宽度，
+/// 须随文字变长而不减（二分查找依赖这一点）。
+pub fn middle_ellipsis(text: &str, max_w: f64, measure: impl Fn(&str) -> f64) -> String {
+    const ELLIPSIS: &str = "…";
+    if measure(text) <= max_w {
+        return text.to_owned();
+    }
+    if measure(ELLIPSIS) > max_w {
+        return ELLIPSIS.to_owned();
+    }
+    let bounds: Vec<usize> = text
+        .grapheme_indices(true)
+        .map(|(i, _)| i)
+        .chain([text.len()])
+        .collect();
+    let n = bounds.len() - 1;
+    // 满足 `fits` 的最大 k（0..=limit）；`fits(0)` 视为成立，k 增大后一旦不成立就不再成立。
+    let longest = |limit: usize, fits: &dyn Fn(usize) -> bool| {
+        let (mut lo, mut hi) = (0, limit);
+        while lo < hi {
+            let mid = (lo + hi).div_ceil(2);
+            if fits(mid) {
+                lo = mid;
+            } else {
+                hi = mid - 1;
+            }
+        }
+        lo
+    };
+    let tail_k = longest(n, &|k| measure(&text[bounds[n - k]..]) <= max_w / 4.0);
+    let tail = &text[bounds[n - tail_k]..];
+    let head_k = longest(n - tail_k, &|k| {
+        measure(&format!("{}{ELLIPSIS}{tail}", &text[..bounds[k]])) <= max_w
+    });
+    format!("{}{ELLIPSIS}{tail}", &text[..bounds[head_k]])
 }
 
 /// 浮层显示在哪块屏幕：按设置取光标所在屏、焦点窗口所在屏或主屏；
@@ -231,6 +399,8 @@ mod tests {
     use super::*;
     use crate::switcher::model::{Item, ItemId};
     use crate::switcher::session::{ActionKey, Input, NavKey};
+    use crate::switcher::{Browser, TabId, TabInfo, TabSession, TabStrip};
+    use unicode_segmentation::UnicodeSegmentation;
 
     fn display(x: i32, w: i32, scale: f64) -> Display {
         let frame = Rect {
@@ -596,5 +766,199 @@ mod tests {
             overlay_display(OverlayPosition::PrimaryScreen, None, None, &no_primary),
             0
         );
+    }
+
+    /// 窗口 `key` 的一段：标签标题 `titles`，下标 `active` 为当前；`entry` 为真时是窗口项（只给一个标题）。
+    fn tab_strip(key: WindowKey, titles: &[&str], active: usize, entry: bool) -> TabStrip {
+        TabStrip {
+            window: key,
+            tabs: titles
+                .iter()
+                .enumerate()
+                .map(|(i, t)| TabInfo {
+                    id: TabId(key * 100 + i as u64),
+                    title: (*t).into(),
+                    active: Some(i == active),
+                })
+                .collect(),
+            entry,
+        }
+    }
+
+    fn chrome(show_hints: bool, busy: bool, notice: Option<i18n::Label>) -> TabsChrome<'static> {
+        TabsChrome {
+            app: "com.google.Chrome",
+            browser: Browser::Chrome,
+            show_hints,
+            busy,
+            notice,
+            top: None,
+        }
+    }
+
+    fn tabs_session(strips: Vec<TabStrip>) -> TabSession {
+        TabSession::open(strips, Some(1), false, false).unwrap()
+    }
+
+    #[test]
+    fn tabs_model_sections_heading_and_position() {
+        let s = tabs_session(vec![
+            tab_strip(1, &["a", "b", "c", "d"], 1, false),
+            tab_strip(2, &["e", "f"], 0, false),
+        ]);
+        let c = TabsChrome {
+            top: Some(120.0),
+            ..chrome(true, false, None)
+        };
+        let m = tabs_overlay_model(&s, &c, &display(0, 2560, 1.0), Lang::Zh);
+        let view = m.tabs.as_ref().unwrap();
+        let lines = &view.lines;
+        assert_eq!(view.heading, "Google Chrome 标签页");
+        assert_eq!(view.position, "3 / 6");
+        assert_eq!(lines.len(), 8);
+        assert!(
+            matches!(&lines[0], TabLine::Section { label, count } if label == "当前窗口" && count == "4 个标签页")
+        );
+        assert!(matches!(&lines[5], TabLine::Section { label, .. } if label == "窗口 2"));
+        assert!(matches!(
+            lines[2],
+            TabLine::Tab {
+                tile: 1,
+                number: Some(2),
+                active: true
+            }
+        ));
+        assert!(matches!(
+            lines[6],
+            TabLine::Tab {
+                tile: 4,
+                number: Some(1),
+                active: true
+            }
+        ));
+        assert_eq!(
+            (m.tiles.len(), m.style, m.selected, m.arrows, m.capture),
+            (6, Style::List, 2, true, false)
+        );
+        assert_eq!((m.columns, m.title.as_str(), m.top), (1, "", Some(120.0)));
+        assert_eq!(m.tiles[0].app, "com.google.Chrome");
+        assert_eq!(m.tiles[0].app_name, "Google Chrome");
+        assert_eq!(m.tiles[2].title, "c");
+        assert_eq!(m.hint, Some(i18n::TABS_HINT.text(Lang::Zh)));
+        assert_eq!(m.prompt, None);
+    }
+
+    #[test]
+    fn single_window_has_no_sections_and_untitled_named() {
+        let s = tabs_session(vec![tab_strip(1, &["a", "", "c"], 0, false)]);
+        let m = tabs_overlay_model(
+            &s,
+            &chrome(true, false, None),
+            &display(0, 2560, 1.0),
+            Lang::Zh,
+        );
+        let lines = &m.tabs.as_ref().unwrap().lines;
+        assert_eq!(lines.len(), 3);
+        assert!(lines.iter().all(|l| matches!(l, TabLine::Tab { .. })));
+        assert_eq!(m.tiles[1].title, "标签页 2");
+        assert_eq!(m.tabs.as_ref().unwrap().position, "2 / 3");
+    }
+
+    #[test]
+    fn entry_row_has_no_number_check_or_count() {
+        let s = tabs_session(vec![
+            tab_strip(1, &["a", "b"], 0, false),
+            tab_strip(2, &[""], 0, true),
+        ]);
+        let m = tabs_overlay_model(
+            &s,
+            &chrome(true, false, None),
+            &display(0, 2560, 1.0),
+            Lang::Zh,
+        );
+        let lines = &m.tabs.as_ref().unwrap().lines;
+        assert!(
+            matches!(&lines[3], TabLine::Section { label, count } if label == "窗口 2" && count.is_empty())
+        );
+        assert!(matches!(
+            lines[4],
+            TabLine::Tab {
+                tile: 2,
+                number: None,
+                active: false
+            }
+        ));
+        assert_eq!(m.tiles[2].title, "窗口 2");
+    }
+
+    #[test]
+    fn english_tab_counts() {
+        let s = tabs_session(vec![
+            tab_strip(1, &["a"], 0, false),
+            tab_strip(2, &["b", "c"], 0, false),
+        ]);
+        let m = tabs_overlay_model(
+            &s,
+            &chrome(true, false, None),
+            &display(0, 2560, 1.0),
+            Lang::En,
+        );
+        let view = m.tabs.as_ref().unwrap();
+        assert_eq!(view.heading, "Google Chrome tabs");
+        assert!(
+            matches!(&view.lines[0], TabLine::Section { label, count } if label == "Current window" && count == "1 tab")
+        );
+        assert!(
+            matches!(&view.lines[2], TabLine::Section { label, count } if label == "Window 2" && count == "2 tabs")
+        );
+    }
+
+    #[test]
+    fn tabs_prompt_precedence_independent_of_hints() {
+        let d = display(0, 2560, 1.0);
+        let partial = Some(i18n::TABS_PARTIAL);
+        let mut s = tabs_session(vec![tab_strip(1, &["a", "b", "c"], 1, false)]);
+        s.input(Input::Key {
+            key: NavKey::Prev,
+            repeat: false,
+            now_ms: 0,
+        });
+        s.input(Input::Key {
+            key: NavKey::Action(ActionKey::Close),
+            repeat: false,
+            now_ms: 0,
+        });
+        let m = tabs_overlay_model(&s, &chrome(false, true, partial), &d, Lang::Zh);
+        assert_eq!(
+            m.prompt.as_deref(),
+            Some(i18n::CONFIRM_ACTIVE_TAB.text(Lang::Zh))
+        );
+        assert_eq!(m.hint, None);
+        let s = tabs_session(vec![tab_strip(1, &["a", "b", "c"], 1, false)]);
+        let busy = tabs_overlay_model(&s, &chrome(false, true, partial), &d, Lang::Zh);
+        assert_eq!(
+            busy.prompt.as_deref(),
+            Some(i18n::TAB_CLOSING.text(Lang::Zh))
+        );
+        let notice = tabs_overlay_model(&s, &chrome(false, false, partial), &d, Lang::En);
+        assert_eq!(
+            notice.prompt.as_deref(),
+            Some(i18n::TABS_PARTIAL.text(Lang::En))
+        );
+        let none = tabs_overlay_model(&s, &chrome(true, false, None), &d, Lang::Zh);
+        assert_eq!(none.prompt, None);
+        assert_eq!(none.hint, Some(i18n::TABS_HINT.text(Lang::Zh)));
+    }
+
+    #[test]
+    fn middle_ellipsis_keeps_quarter_tail() {
+        let w = |s: &str| s.graphemes(true).count() as f64;
+        assert_eq!(
+            middle_ellipsis("abcdefghijklmnopqrstuvwxyz", 13.0, w),
+            "abcdefghi…xyz"
+        );
+        assert_eq!(middle_ellipsis("short", 13.0, w), "short");
+        assert_eq!(middle_ellipsis("ab👨‍👩‍👧cdefghijklmnop", 8.0, w), "ab👨‍👩‍👧cd…op");
+        assert_eq!(middle_ellipsis("abc", 0.5, w), "…");
     }
 }

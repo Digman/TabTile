@@ -1184,6 +1184,9 @@ pub(crate) fn prewarm() {
         style: tabtile_core::switcher::Style::Icons,
         layout: None,
         capture: false,
+        tabs: None,
+        arrows: false,
+        top: None,
     };
     let solid = Bitmap {
         width: 4,

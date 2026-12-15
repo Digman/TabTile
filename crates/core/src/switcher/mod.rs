@@ -14,15 +14,17 @@ pub use filter::{ListContext, badge_of, build_list};
 pub use layout::{
     ASPECT_MAX, ASPECT_MIN, BoxF, CARD_HEAD, CARD_HEAD_GAP, CARD_MIN_INNER_W, CARD_PAD,
     DEFAULT_ASPECT, FOOTER_GAP, ItemBox, LINE_H, LIST_ICON, LIST_W_RATIO, MAX_HEIGHT_RATIO,
-    MIN_PANEL_W, PanelLayout, ROW_GAP, ROW_H, THUMB_MIN_H, THUMB_ROWS, THUMB_ROWS_PORTRAIT,
-    TITLE_GAP, TITLE_H, list_layout, style_layout, thumbnail_layout,
+    MIN_PANEL_W, PanelLayout, ROW_GAP, ROW_H, SECTION_GAP, SECTION_H, TAB_ROW_GAP, TAB_ROW_H,
+    TABS_HEAD_GAP, TABS_HEAD_H, THUMB_MIN_H, THUMB_ROWS, THUMB_ROWS_PORTRAIT, TITLE_GAP, TITLE_H,
+    list_layout, style_layout, tabs_layout, thumbnail_layout,
 };
 pub use model::{AppId, AppRecord, Badge, Item, ItemId, Snapshot, WindowRecord};
 pub use overlay::{
     BADGE_H, BADGE_PAD, BADGE_RADIUS, COUNT_MIN_W, GAP, ICON_BADGE_INSET, ICON_BADGE_MAX_W,
     ICON_INSET, MAX_WIDTH_RATIO, NAME_H, NAME_MIN_W, OverlayModel, PADDING, RING_INSET,
-    RING_RADIUS, RING_WIDTH, TILE, Tile, badge_text, columns, hint_text, icons_height, icons_row_y,
-    icons_view, overlay_display, overlay_model, pill_width,
+    RING_RADIUS, RING_WIDTH, TILE, TabLine, TabsChrome, TabsView, Tile, badge_text, columns,
+    hint_text, icons_height, icons_row_y, icons_view, middle_ellipsis, overlay_display,
+    overlay_model, pill_width, tabs_overlay_model,
 };
 pub use recency::{MAX_APPS, MAX_WINDOWS, Recency};
 pub use session::{ActionKey, Input, NavKey, Output, QUIT_CONFIRM_MS, Session, session_key};

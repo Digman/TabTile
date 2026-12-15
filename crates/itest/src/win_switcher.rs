@@ -1632,6 +1632,9 @@ fn sample_model(
         style: tabtile_core::switcher::Style::Icons,
         layout: None,
         capture: false,
+        tabs: None,
+        arrows: false,
+        top: None,
     };
     (model, icons)
 }

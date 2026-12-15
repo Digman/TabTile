@@ -3,7 +3,7 @@
 //! 坐标为逻辑单位（macOS 为点，Windows 为 DIP），相对面板左上角。
 
 use super::Style;
-use super::overlay::{GAP, MAX_WIDTH_RATIO, OverlayModel, PADDING};
+use super::overlay::{GAP, MAX_WIDTH_RATIO, OverlayModel, PADDING, TabLine};
 
 /// 面板最大高度占屏幕高度的比例。
 pub const MAX_HEIGHT_RATIO: f64 = 0.8;
@@ -37,6 +37,16 @@ pub const LIST_W_RATIO: f64 = 0.6;
 pub const ROW_H: f64 = 52.0;
 pub const ROW_GAP: f64 = 2.0;
 pub const LIST_ICON: f64 = 30.0;
+/// 标签列表：顶部标题行（浏览器名与位置）的行高与下方间距、段头行高、段间距、标签行高与行距。
+pub const TABS_HEAD_H: f64 = 30.0;
+pub const TABS_HEAD_GAP: f64 = 12.0;
+pub const SECTION_H: f64 = 32.0;
+pub const SECTION_GAP: f64 = 8.0;
+pub const TAB_ROW_H: f64 = 38.0;
+pub const TAB_ROW_GAP: f64 = 2.0;
+/// 标签列表滚动条的宽度与最小高度。
+const SCROLL_THUMB_W: f64 = 3.0;
+const SCROLL_THUMB_MIN_H: f64 = 16.0;
 
 /// 卡片内除预览外的固定高度：上下内边距、预览下方一行、预览与这一行的间距。
 const CARD_CHROME: f64 = 2.0 * CARD_PAD + CARD_HEAD + CARD_HEAD_GAP;
@@ -74,6 +84,10 @@ pub struct PanelLayout {
     pub preview_w: Vec<f64>,
     /// 底部提示行顶边；无 hint 且无 prompt 时为 None。
     pub footer_y: Option<f64>,
+    /// 标签列表可见的段头：`TabsView::lines` 的下标与外框，含吸附在顶部的段头；其他样式为空。
+    pub sections: Vec<(usize, BoxF)>,
+    /// 标签列表溢出时右内边距里的滚动条；其他样式与不溢出时为 None。
+    pub scroll_thumb: Option<BoxF>,
 }
 
 /// 屏幕给出的上限：面板最大宽高与扣除内边距、提示行后的可用高。
@@ -222,6 +236,8 @@ pub fn thumbnail_layout(m: &OverlayModel, first_row: usize, follow: Option<usize
         preview_h: ph,
         preview_w: cards.iter().map(|&(_, pw)| pw).collect(),
         footer_y: (b.footer > 0.0).then_some(PADDING + head + content_h + FOOTER_GAP),
+        sections: Vec::new(),
+        scroll_thumb: None,
     }
 }
 
@@ -229,10 +245,7 @@ pub fn thumbnail_layout(m: &OverlayModel, first_row: usize, follow: Option<usize
 pub fn list_layout(m: &OverlayModel, first_row: usize, follow: Option<usize>) -> PanelLayout {
     let b = bounds(m);
     let n = m.tiles.len();
-    let width = (b.max_w * LIST_W_RATIO)
-        .round()
-        .max(MIN_PANEL_W)
-        .min(b.max_w);
+    let width = list_width(&b);
     let vr = visible_rows(n, b.avail_h, ROW_H, ROW_GAP);
     let first = viewport(n, vr, first_row, follow);
     let content_h = vr as f64 * ROW_H + vr.saturating_sub(1) as f64 * ROW_GAP;
@@ -258,6 +271,120 @@ pub fn list_layout(m: &OverlayModel, first_row: usize, follow: Option<usize>) ->
         preview_h: 0.0,
         preview_w: Vec::new(),
         footer_y: (b.footer > 0.0).then_some(PADDING + content_h + FOOTER_GAP),
+        sections: Vec::new(),
+        scroll_thumb: None,
+    }
+}
+
+/// 标题列表与标签列表的面板宽：面板最大宽的 `LIST_W_RATIO`，不小于 `MIN_PANEL_W`，不超过屏幕上限。
+fn list_width(b: &Bounds) -> f64 {
+    (b.max_w * LIST_W_RATIO)
+        .round()
+        .max(MIN_PANEL_W)
+        .min(b.max_w)
+}
+
+/// 标签列表的排布：顶部留标题行，每个标签一行，多个窗口时每段前有段头（取自 `m.tabs` 的行）。按标签滚动：
+/// `first` 为希望的首个可见标签，可见区先放它所在段的段头（吸附在顶部），再依次放标签，跨段时插入段间距与段头，
+/// 放不下就停，不以没有标签的段头结尾；`first` 不超过“从它起全部放得下”的最小值，`follow` 为 Some 时再做最小滚动
+/// 让该标签可见。全部放得下时面板高按内容，否则固定为上限高，并在右内边距放滚动条。至少放一个标签。
+pub fn tabs_layout(m: &OverlayModel, first: usize, follow: Option<usize>) -> PanelLayout {
+    let b = bounds(m);
+    let n = m.tiles.len();
+    let width = list_width(&b);
+    let head = TABS_HEAD_H + TABS_HEAD_GAP;
+    let avail = b.avail_h - head;
+    let top = PADDING + head;
+    // 每个标签所在段的段头在 `lines` 里的下标；只有一个窗口时没有段头。
+    let mut section_of = vec![None; n];
+    let mut section = None;
+    for (li, line) in m.tabs.iter().flat_map(|v| v.lines.iter()).enumerate() {
+        match line {
+            TabLine::Section { .. } => section = Some(li),
+            TabLine::Tab { tile, .. } => section_of[*tile] = section,
+        }
+    }
+    // 从第 `f` 个标签起排：返回可见标签 (下标, 顶边)、可见段头 (行下标, 顶边) 与内容底边。
+    let fill = |f: usize| {
+        let mut tabs: Vec<(usize, f64)> = Vec::new();
+        let mut heads: Vec<(usize, f64)> = Vec::new();
+        let mut y = top;
+        if let Some(h) = section_of[f] {
+            heads.push((h, y));
+            y += SECTION_H;
+        }
+        for i in f..n {
+            let new_section = i > f && section_of[i] != section_of[i - 1];
+            let gap = match () {
+                _ if new_section => SECTION_GAP + SECTION_H,
+                _ if i > f => TAB_ROW_GAP,
+                _ => 0.0,
+            };
+            if i > f && y + gap + TAB_ROW_H > top + avail {
+                break;
+            }
+            if let Some(h) = section_of[i].filter(|_| new_section) {
+                heads.push((h, y + SECTION_GAP));
+            }
+            y += gap;
+            tabs.push((i, y));
+            y += TAB_ROW_H;
+        }
+        (tabs, heads, y)
+    };
+    let shows = |f: usize, i: usize| fill(f).0.iter().any(|&(k, _)| k == i);
+    let max_first = (0..n).find(|&f| shows(f, n - 1)).unwrap_or(n - 1);
+    let mut first = first.min(max_first);
+    match follow {
+        Some(i) if i < first => first = i,
+        Some(i) => {
+            while first < i && !shows(first, i) {
+                first += 1;
+            }
+        }
+        None => {}
+    }
+    let (tabs, heads, bottom) = fill(first);
+    let all = first == 0 && tabs.len() == n;
+    let content_h = if all { bottom - top } else { avail };
+    let row = |y: f64, h: f64| BoxF {
+        x: PADDING,
+        y,
+        w: width - 2.0 * PADDING,
+        h,
+    };
+    let mut items = vec![None; n];
+    for &(i, y) in &tabs {
+        items[i] = Some(ItemBox {
+            frame: row(y, TAB_ROW_H),
+            preview: None,
+        });
+    }
+    // 不全放得下时从 0 起放不下全部，所以 `max_first` ≥ 1。
+    let scroll_thumb = (!all).then(|| {
+        let h = (avail * tabs.len() as f64 / n as f64).max(SCROLL_THUMB_MIN_H);
+        BoxF {
+            x: width - (PADDING + SCROLL_THUMB_W) / 2.0,
+            y: top + (avail - h) * first as f64 / max_first as f64,
+            w: SCROLL_THUMB_W,
+            h,
+        }
+    });
+    PanelLayout {
+        width,
+        height: top + content_h + b.footer + PADDING,
+        items,
+        rows: vec![1; n],
+        first_row: first,
+        visible_rows: tabs.len(),
+        preview_h: 0.0,
+        preview_w: Vec::new(),
+        footer_y: (b.footer > 0.0).then_some(top + content_h + FOOTER_GAP),
+        sections: heads
+            .into_iter()
+            .map(|(li, y)| (li, row(y, SECTION_H)))
+            .collect(),
+        scroll_thumb,
     }
 }
 
@@ -279,7 +406,7 @@ mod tests {
     use super::*;
     use crate::geometry::Rect;
     use crate::switcher::Style;
-    use crate::switcher::overlay::{OverlayModel, Tile};
+    use crate::switcher::overlay::{OverlayModel, TabLine, TabsView, Tile};
 
     /// 按宽高比构造模型：屏幕 w×h（物理单位）、缩放 scale；hint 为真时带底部提示行。
     fn model(aspects: &[f64], w: i32, h: i32, scale: f64, hint: bool) -> OverlayModel {
@@ -309,6 +436,9 @@ mod tests {
             style: Style::Thumbnails,
             layout: None,
             capture: false,
+            tabs: None,
+            arrows: false,
+            top: None,
         }
     }
 
@@ -515,5 +645,134 @@ mod tests {
             style_layout(&m, 0, None),
             Some(thumbnail_layout(&m, 0, None))
         );
+    }
+
+    /// 标签列表模型：屏幕 w×h（缩放 1），各窗口的标签数 `windows`；多于一个窗口时每段前有段头；`hint` 为真时带提示行。
+    fn tabs_model(windows: &[usize], w: i32, h: i32, hint: bool) -> OverlayModel {
+        let mut m = model(&vec![DEFAULT_ASPECT; windows.iter().sum()], w, h, 1.0, hint);
+        m.style = Style::List;
+        m.arrows = true;
+        let mut lines = Vec::new();
+        let mut tile = 0;
+        for &n in windows {
+            if windows.len() > 1 {
+                lines.push(TabLine::Section {
+                    label: "窗口".into(),
+                    count: format!("{n}"),
+                });
+            }
+            for k in 0..n {
+                lines.push(TabLine::Tab {
+                    tile,
+                    number: Some(k + 1),
+                    active: k == 0,
+                });
+                tile += 1;
+            }
+        }
+        m.tabs = Some(TabsView {
+            heading: "标签页".into(),
+            position: String::new(),
+            lines,
+        });
+        m
+    }
+
+    /// 内容区顶边。
+    const TOP: f64 = PADDING + TABS_HEAD_H + TABS_HEAD_GAP;
+
+    fn frame(l: &PanelLayout, i: usize) -> BoxF {
+        l.items[i].as_ref().expect("可见").frame
+    }
+
+    #[test]
+    fn tabs_layout_two_windows_of_four_is_516_high() {
+        let m = tabs_model(&[4, 4], 2560, 1600, true);
+        let l = tabs_layout(&m, 0, None);
+        assert_eq!(l.height, 516.0);
+        assert_eq!(l.width, list_layout(&m, 0, None).width);
+        assert_eq!(l.footer_y, Some(516.0 - PADDING - LINE_H));
+    }
+
+    #[test]
+    fn tabs_layout_items_and_sections_boxes() {
+        let l = tabs_layout(&tabs_model(&[4, 4], 2560, 1600, true), 0, None);
+        assert!(
+            l.items
+                .iter()
+                .all(|i| i.as_ref().is_some_and(|b| b.frame.h == TAB_ROW_H))
+        );
+        assert_eq!(
+            (l.rows.clone(), l.first_row, l.visible_rows),
+            (vec![1; 8], 0, 8)
+        );
+        assert_eq!(l.sections.len(), 2);
+        assert!(l.sections.iter().all(|(_, b)| b.h == SECTION_H));
+        assert_eq!((l.sections[0].0, l.sections[1].0), (0, 5));
+        assert_eq!(l.sections[0].1.y, TOP);
+        assert_eq!(frame(&l, 0).y, TOP + SECTION_H);
+        assert_eq!(frame(&l, 1).y, frame(&l, 0).y + TAB_ROW_H + TAB_ROW_GAP);
+        assert_eq!(l.sections[1].1.y, frame(&l, 3).y + TAB_ROW_H + SECTION_GAP);
+        assert_eq!(frame(&l, 4).y, l.sections[1].1.y + SECTION_H);
+        assert_eq!(frame(&l, 0).x, PADDING);
+        assert_eq!(frame(&l, 0).w, l.width - 2.0 * PADDING);
+        assert_eq!(l.scroll_thumb, None);
+        let one = tabs_layout(&tabs_model(&[3], 2560, 1600, false), 0, None);
+        assert!(one.sections.is_empty());
+        assert_eq!(frame(&one, 0).y, TOP);
+        assert_eq!(
+            one.height,
+            TOP + 3.0 * TAB_ROW_H + 2.0 * TAB_ROW_GAP + PADDING
+        );
+        assert_eq!(one.footer_y, None);
+    }
+
+    #[test]
+    fn tabs_layout_scrolls_by_tab_with_sticky_header() {
+        let m = tabs_model(&[24, 24, 24], 1600, 1000, true);
+        let l = tabs_layout(&m, 0, Some(39));
+        assert_eq!(l.height, 800.0);
+        assert!(l.items[39].is_some());
+        assert_eq!(l.first_row, 24);
+        assert_eq!(l.sections[0].0, 25);
+        let last_tab = l
+            .items
+            .iter()
+            .flatten()
+            .map(|b| b.frame.y)
+            .fold(f64::MIN, f64::max);
+        let last_head = l.sections.iter().map(|(_, b)| b.y).fold(f64::MIN, f64::max);
+        assert!(last_tab > last_head);
+        let mid = tabs_layout(&m, 30, None);
+        assert_eq!(mid.first_row, 30);
+        assert_eq!((mid.sections[0].0, mid.sections[0].1.y), (25, TOP));
+        assert_eq!(frame(&mid, 30).y, TOP + SECTION_H);
+        assert!(mid.items[29].is_none());
+        let end = tabs_layout(&m, 71, None);
+        assert_eq!(end.first_row, 56);
+        assert!(end.items[71].is_some());
+        assert_eq!(end.visible_rows, 16);
+        let back = tabs_layout(&m, 56, Some(10));
+        assert_eq!(back.first_row, 10);
+    }
+
+    #[test]
+    fn tabs_layout_scroll_thumb_only_when_overflowing() {
+        let m = tabs_model(&[24, 24, 24], 1600, 1000, true);
+        let avail = 800.0 - 2.0 * PADDING - (TABS_HEAD_H + TABS_HEAD_GAP) - (FOOTER_GAP + LINE_H);
+        let l = tabs_layout(&m, 0, None);
+        let t = l.scroll_thumb.expect("溢出时有滚动条");
+        assert_eq!(t.w, 3.0);
+        assert!(t.h >= 16.0);
+        assert!(t.x >= l.width - PADDING && t.x + t.w <= l.width);
+        assert_eq!(t.y, TOP);
+        let end = tabs_layout(&m, 56, None).scroll_thumb.unwrap();
+        assert_eq!(end.y + end.h, TOP + avail);
+        assert_eq!(
+            tabs_layout(&tabs_model(&[4, 4], 2560, 1600, true), 0, None).scroll_thumb,
+            None
+        );
+        let list = list_layout(&m, 0, None);
+        assert!(list.sections.is_empty() && list.scroll_thumb.is_none());
     }
 }
