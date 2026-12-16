@@ -280,6 +280,7 @@ labels! {
     CURRENT_WINDOW => "当前窗口", "Current window";
     TAB_ACTIVE => "当前", "Active";
     ONE_TAB => "1 个标签页", "1 tab";
+    UNNAMED_GROUP => "未命名分组", "Unnamed group";
 }
 
 // 将参数显式传给两个格式串，任一译文漏参、错用占位符都会编译失败。

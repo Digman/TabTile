@@ -177,6 +177,46 @@ pub fn clean_tab_title(raw: &str, labels: &[&str]) -> String {
         .map_or_else(|| raw.to_owned(), |at| raw[..at].to_owned())
 }
 
+/// 标签所在的标签组：有名称，或未命名（Chrome；Edge 会给未命名的组自动起名，按有名称处理）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TabGroup<'a> {
+    Named(&'a str),
+    Unnamed,
+}
+
+/// Chrome、Edge 在标签标题末尾附加的标签组说明（中英文界面，实测于 Chrome 158、Edge 159）：组名夹在前后两段之间，
+/// 后段为空时组名直到末尾。
+const GROUP_FORMATS: &[(&str, &str)] = &[
+    (" - Part of tab group ", ""),
+    (" - Part of group ", ""),
+    (" - 属于“", "”群组"),
+    (" - 选项卡组 ", " 的一部分"),
+];
+
+/// Chrome 未命名标签组的说明（中英文界面）。
+const UNNAMED_GROUP_SUFFIXES: &[&str] = &[" - Part of unnamed group", " - 属于未命名群组"];
+
+/// 拆出标题末尾的标签组说明（见 `GROUP_FORMATS`，须在去掉内存用量之后调用）：返回去掉说明后的标题与所在的组；
+/// 没有说明、组名为空或说明之后还有别的文字时原样返回、组为 None。浏览器只把说明写进标签的辅助功能名称，
+/// 这里是取得分组的唯一来源。
+pub fn split_group(title: &str) -> (&str, Option<TabGroup<'_>>) {
+    if let Some(s) = UNNAMED_GROUP_SUFFIXES.iter().find(|s| title.ends_with(*s)) {
+        return (&title[..title.len() - s.len()], Some(TabGroup::Unnamed));
+    }
+    GROUP_FORMATS
+        .iter()
+        .filter_map(|(head, tail)| {
+            let body = title.strip_suffix(tail)?;
+            let at = body.rfind(head)?;
+            let name = &body[at + head.len()..];
+            (!name.is_empty()).then_some((at, name))
+        })
+        .max_by_key(|&(at, _)| at)
+        .map_or((title, None), |(at, name)| {
+            (&title[..at], Some(TabGroup::Named(name)))
+        })
+}
+
 /// 核对一个窗口读到的标签：为空、身份重复或没有一个是当前（读不全）时读不了；当前状态有未知或为真的多于一个时，
 /// 全部记为当前未知后照常列出；其余原样返回。
 pub fn checked(tabs: Vec<TabInfo>) -> TabRead {
@@ -596,6 +636,50 @@ mod tests {
         assert_eq!(
             clean_tab_title("X - Memory usage - 1 GB", &[]),
             "X - Memory usage - 1 GB"
+        );
+    }
+
+    /// 实测原文（去掉内存用量之后）：Chrome、Edge 的中英文界面，有名称与未命名的组都拆出标题与组。
+    #[test]
+    fn split_group_reads_measured_suffixes() {
+        use TabGroup::{Named, Unnamed};
+        for (raw, title, group) in [
+            ("GP-2 - Part of group Work", "GP-2", Some(Named("Work"))),
+            ("GP-5 - Part of unnamed group", "GP-5", Some(Unnamed)),
+            ("GP-2 - 属于“工作”群组", "GP-2", Some(Named("工作"))),
+            ("GP-5 - 属于未命名群组", "GP-5", Some(Unnamed)),
+            ("GP-2 - Part of tab group Work", "GP-2", Some(Named("Work"))),
+            (
+                "GP-5 - Part of tab group Group 2",
+                "GP-5",
+                Some(Named("Group 2")),
+            ),
+            ("GP-2 - 选项卡组 工作 的一部分", "GP-2", Some(Named("工作"))),
+            ("GP-5 - 选项卡组 2 组 的一部分", "GP-5", Some(Named("2 组"))),
+        ] {
+            assert_eq!(split_group(raw), (title, group), "{raw}");
+        }
+    }
+
+    /// 没有组说明、组名为空或说明不在末尾时原样返回；标题里的“ - ”不影响拆分。
+    #[test]
+    fn split_group_keeps_other_titles() {
+        for raw in [
+            "需求文档 - 飞书",
+            "GP-2 - Part of group ",
+            "GP-2 - 选项卡组  的一部分",
+            "GP-2 - Part of unnamed group - Audio playing",
+            "",
+        ] {
+            assert_eq!(split_group(raw), (raw, None), "{raw}");
+        }
+        assert_eq!(
+            split_group("A - B - Part of group C - D"),
+            ("A - B", Some(TabGroup::Named("C - D")))
+        );
+        assert_eq!(
+            split_group(" - Part of unnamed group"),
+            ("", Some(TabGroup::Unnamed))
         );
     }
 

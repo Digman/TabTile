@@ -285,9 +285,9 @@ pub(crate) fn badge_layout_cases(c: &mut Cases) {
 /// 标签列表浮层（两平台共用）：用 `TabSession` 驱动生产建模与排布（上沿与控制器一样按首帧逻辑单位居中、之后沿用），
 /// 逐个用例显示后核对画出的部件（`overlay_parts`）、可见行与面板的位置（见 `tabs_frame_check`），并截下面板。
 /// 用例：`tabs-two-windows`、`tabs-72`（3 窗 72 个，选中第 40 个）、`tabs-long`（长标题、同名、空标题）、
-/// `tabs-single`（无段头）、`tabs-unknown-active`（不画对勾）、`tabs-entry`（窗口项无序号、无对勾，段头无计数）、
-/// `tabs-confirm`、`tabs-after-close`（关掉一行后上沿不变、高度减一行）、`fallback`（回退的窗口列表：先回退提示，
-/// 提示消退后为带箭头的按键提示）。标题都是通用文字。
+/// `tabs-single`（无段头）、`tabs-groups`（组名胶囊、竖线与缩进）、`tabs-unknown-active`（不画对勾）、`tabs-entry`
+/// （窗口项无序号、无对勾，段头无计数）、`tabs-confirm`、`tabs-after-close`（关掉一行后上沿不变、高度减一行）、
+/// `fallback`（回退的窗口列表：先回退提示，提示消退后为带箭头的按键提示）。标题都是通用文字。
 pub(crate) fn tabs_overlay_cases(c: &mut Cases) {
     use tabtile_core::i18n::{self, Lang};
     use tabtile_core::switcher::{
@@ -479,6 +479,36 @@ pub(crate) fn tabs_overlay_cases(c: &mut Cases) {
     let mut must = words(&["heading", "position", "check:1", "hint", "arrows"]);
     must.extend(all("tab", 0..4));
     run(c, "tabs-single", &m, must, &["section:", "count:", "thumb"]);
+
+    // tabs-groups：标签组（标题末尾的组说明）：组名胶囊画在组内第一个标签之上（行 1 与行 5），组内标题缩进、不带组说明，
+    // 每段组内标签左侧有一条竖线（按段内第一个标签命名：rail:1 连起标签 1、2，rail:4 为标签 4）。
+    let titles: Vec<String> = [
+        "Inbox",
+        "Plan - Part of group Work",
+        "Notes - Part of group Work",
+        "Docs",
+        "Draft - Part of unnamed group",
+    ]
+    .iter()
+    .map(|s| (*s).to_owned())
+    .collect();
+    let t = TabSession::open(vec![strip(451, &titles, Some(0))], Some(451), false, false)
+        .expect("至少一段");
+    let m = frame(&t, Lang::En, None);
+    let mut must = words(&[
+        "heading", "group:1", "count:1", "group:5", "count:5", "rail:1", "rail:4", "check:0",
+    ]);
+    must.extend(all("tab", 0..5));
+    run(
+        c,
+        "tabs-groups",
+        &m,
+        must,
+        &["section:", "group:0", "rail:0", "rail:2", "rail:3", "thumb"],
+    );
+    if m.tiles.get(1).map(|t| t.title.as_str()) != Some("Plan") {
+        c.check("tabs-groups-title", false, "组内标题应去掉组说明");
+    }
 
     // tabs-unknown-active：一个窗口当前状态读不出，另一个有两个“当前”，都按未知处理、不画对勾。
     let unknown = |key: u64, actives: &[Option<bool>]| {

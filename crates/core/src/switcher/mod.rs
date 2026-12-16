@@ -13,10 +13,11 @@ mod theme;
 pub use filter::{ListContext, badge_of, build_list};
 pub use layout::{
     ASPECT_MAX, ASPECT_MIN, BoxF, CARD_HEAD, CARD_HEAD_GAP, CARD_MIN_INNER_W, CARD_PAD,
-    DEFAULT_ASPECT, FOOTER_GAP, ItemBox, LINE_H, LIST_ICON, LIST_W_RATIO, MAX_HEIGHT_RATIO,
-    MIN_PANEL_W, PanelLayout, ROW_GAP, ROW_H, SECTION_GAP, SECTION_H, TAB_ROW_GAP, TAB_ROW_H,
-    TABS_HEAD_GAP, TABS_HEAD_H, THUMB_MIN_H, THUMB_ROWS, THUMB_ROWS_PORTRAIT, TITLE_GAP, TITLE_H,
-    list_layout, style_layout, tabs_layout, thumbnail_layout,
+    DEFAULT_ASPECT, FOOTER_GAP, GROUP_CHIP_H, GROUP_H, GROUP_INDENT, ItemBox, LINE_H, LIST_ICON,
+    LIST_W_RATIO, MAX_HEIGHT_RATIO, MIN_PANEL_W, PanelLayout, ROW_GAP, ROW_H, SECTION_GAP,
+    SECTION_H, TAB_ROW_GAP, TAB_ROW_H, TABS_HEAD_GAP, TABS_HEAD_H, THUMB_MIN_H, THUMB_ROWS,
+    THUMB_ROWS_PORTRAIT, TITLE_GAP, TITLE_H, list_layout, style_layout, tabs_layout,
+    thumbnail_layout,
 };
 pub use model::{AppId, AppRecord, Badge, Item, ItemId, Snapshot, WindowRecord};
 pub use overlay::{
@@ -30,9 +31,9 @@ pub use recency::{MAX_APPS, MAX_WINDOWS, Recency};
 pub use session::{ActionKey, Input, NavKey, Output, QUIT_CONFIRM_MS, Session, session_key};
 pub use tab_session::{ConfirmKind, TabOutput, TabSession, TabWindow};
 pub use tabs::{
-    Browser, DialogCheck, MEMORY_LABELS, SelectOps, TabClose, TabId, TabInfo, TabRead, TabRef,
-    TabStrip, TabTable, TabTarget, browser_of, checked, clean_tab_title, close_confirmed,
-    close_selected, poll_close, preflight, switch_index, switched, tabs_browser,
+    Browser, DialogCheck, MEMORY_LABELS, SelectOps, TabClose, TabGroup, TabId, TabInfo, TabRead,
+    TabRef, TabStrip, TabTable, TabTarget, browser_of, checked, clean_tab_title, close_confirmed,
+    close_selected, poll_close, preflight, split_group, switch_index, switched, tabs_browser,
 };
 pub use theme::{OverlayTheme, Rgba, overlay_theme};
 

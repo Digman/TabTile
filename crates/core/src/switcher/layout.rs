@@ -44,6 +44,14 @@ pub const SECTION_H: f64 = 32.0;
 pub const SECTION_GAP: f64 = 8.0;
 pub const TAB_ROW_H: f64 = 38.0;
 pub const TAB_ROW_GAP: f64 = 2.0;
+/// 标签列表里组名行的高度（逻辑点），紧挨在组内第一个标签之上；组名胶囊在其中垂直居中。
+pub const GROUP_H: f64 = 28.0;
+/// 组名胶囊（组名与标签数的中性浅底圆角块）的高度（逻辑点），两个平台绘制共用。
+pub const GROUP_CHIP_H: f64 = 20.0;
+/// 组内标签的标题相对于标题列的缩进（逻辑点），给连接组内标签的竖线留位置；两个平台绘制共用。
+pub const GROUP_INDENT: f64 = 18.0;
+/// 组内竖线的下端比组内最后一个标签的底边高出的距离（逻辑点），让竖线止于标签文字附近而不贴着行底。
+const GROUP_RAIL_INSET: f64 = 8.0;
 /// 标签列表滚动条的宽度与最小高度。
 const SCROLL_THUMB_W: f64 = 3.0;
 const SCROLL_THUMB_MIN_H: f64 = 16.0;
@@ -88,6 +96,9 @@ pub struct PanelLayout {
     pub sections: Vec<(usize, BoxF)>,
     /// 标签列表溢出时右内边距里的滚动条；其他样式与不溢出时为 None。
     pub scroll_thumb: Option<BoxF>,
+    /// 标签列表里组内标签左侧竖线的纵向范围：(组内第一个标签的下标, 上边, 下边)，只含有可见组内标签的组；
+    /// 横向位置随标题列由平台绘制决定。其他样式为空。
+    pub rails: Vec<(usize, f64, f64)>,
 }
 
 /// 屏幕给出的上限：面板最大宽高与扣除内边距、提示行后的可用高。
@@ -238,6 +249,7 @@ pub fn thumbnail_layout(m: &OverlayModel, first_row: usize, follow: Option<usize
         footer_y: (b.footer > 0.0).then_some(PADDING + head + content_h + FOOTER_GAP),
         sections: Vec::new(),
         scroll_thumb: None,
+        rails: Vec::new(),
     }
 }
 
@@ -273,6 +285,7 @@ pub fn list_layout(m: &OverlayModel, first_row: usize, follow: Option<usize>) ->
         footer_y: (b.footer > 0.0).then_some(PADDING + content_h + FOOTER_GAP),
         sections: Vec::new(),
         scroll_thumb: None,
+        rails: Vec::new(),
     }
 }
 
@@ -284,10 +297,12 @@ fn list_width(b: &Bounds) -> f64 {
         .min(b.max_w)
 }
 
-/// 标签列表的排布：顶部留标题行，每个标签一行，多个窗口时每段前有段头（取自 `m.tabs` 的行）。按标签滚动：
-/// `first` 为希望的首个可见标签，可见区先放它所在段的段头（吸附在顶部），再依次放标签，跨段时插入段间距与段头，
-/// 放不下就停，不以没有标签的段头结尾；`first` 不超过“从它起全部放得下”的最小值，`follow` 为 Some 时再做最小滚动
-/// 让该标签可见。全部放得下时面板高按内容，否则固定为上限高，并在右内边距放滚动条。至少放一个标签。
+/// 标签列表的排布：顶部留标题行，每个标签一行，多个窗口时每段前有段头，标签组的第一个标签之上有组名行（取自
+/// `m.tabs` 的行；段头与组名行都放进 `sections`）。按标签滚动：`first` 为希望的首个可见标签，可见区先放它所在段的
+/// 段头（吸附在顶部），再依次放标签，跨段时插入段间距与段头，组名行只随组内第一个标签出现（不吸附），放不下就停，
+/// 不以没有标签的段头或组名行结尾；`first` 不超过“从它起全部放得下”的最小值，`follow` 为 Some 时再做最小滚动
+/// 让该标签可见。全部放得下时面板高按内容，否则固定为上限高，并在右内边距放滚动条。至少放一个标签。组内（缩进）
+/// 标签的竖线范围放进 `rails`。
 pub fn tabs_layout(m: &OverlayModel, first: usize, follow: Option<usize>) -> PanelLayout {
     let b = bounds(m);
     let n = m.tiles.len();
@@ -295,22 +310,35 @@ pub fn tabs_layout(m: &OverlayModel, first: usize, follow: Option<usize>) -> Pan
     let head = TABS_HEAD_H + TABS_HEAD_GAP;
     let avail = b.avail_h - head;
     let top = PADDING + head;
-    // 每个标签所在段的段头在 `lines` 里的下标；只有一个窗口时没有段头。
+    // 每个标签所在段的段头、紧挨在它之前的组名行在 `lines` 里的下标；只有一个窗口时没有段头。缩进标签另记所属组
+    // （组名行下标, 组内第一个标签），组内标签紧跟在组名行之后连续排列。
     let mut section_of = vec![None; n];
-    let mut section = None;
+    let mut group_of = vec![None; n];
+    let mut member = vec![None; n];
+    let (mut section, mut group, mut run) = (None, None, None);
     for (li, line) in m.tabs.iter().flat_map(|v| v.lines.iter()).enumerate() {
         match line {
             TabLine::Section { .. } => section = Some(li),
-            TabLine::Tab { tile, .. } => section_of[*tile] = section,
+            TabLine::Group { .. } => group = Some(li),
+            TabLine::Tab { tile, indent, .. } => {
+                section_of[*tile] = section;
+                group_of[*tile] = group.take();
+                run = match (indent, group_of[*tile]) {
+                    (false, _) => None,
+                    (true, Some(g)) => Some((g, *tile)),
+                    (true, None) => run,
+                };
+                member[*tile] = run;
+            }
         }
     }
-    // 从第 `f` 个标签起排：返回可见标签 (下标, 顶边)、可见段头 (行下标, 顶边) 与内容底边。
+    // 从第 `f` 个标签起排：返回可见标签 (下标, 顶边)、可见段头与组名行 (行下标, 顶边, 高) 与内容底边。
     let fill = |f: usize| {
         let mut tabs: Vec<(usize, f64)> = Vec::new();
-        let mut heads: Vec<(usize, f64)> = Vec::new();
+        let mut heads: Vec<(usize, f64, f64)> = Vec::new();
         let mut y = top;
         if let Some(h) = section_of[f] {
-            heads.push((h, y));
+            heads.push((h, y, SECTION_H));
             y += SECTION_H;
         }
         for i in f..n {
@@ -320,13 +348,18 @@ pub fn tabs_layout(m: &OverlayModel, first: usize, follow: Option<usize>) -> Pan
                 _ if i > f => TAB_ROW_GAP,
                 _ => 0.0,
             };
-            if i > f && y + gap + TAB_ROW_H > top + avail {
+            let group_h = group_of[i].map_or(0.0, |_| GROUP_H);
+            if i > f && y + gap + group_h + TAB_ROW_H > top + avail {
                 break;
             }
             if let Some(h) = section_of[i].filter(|_| new_section) {
-                heads.push((h, y + SECTION_GAP));
+                heads.push((h, y + SECTION_GAP, SECTION_H));
             }
             y += gap;
+            if let Some(g) = group_of[i] {
+                heads.push((g, y, GROUP_H));
+                y += GROUP_H;
+            }
             tabs.push((i, y));
             y += TAB_ROW_H;
         }
@@ -345,6 +378,24 @@ pub fn tabs_layout(m: &OverlayModel, first: usize, follow: Option<usize>) -> Pan
         None => {}
     }
     let (tabs, heads, bottom) = fill(first);
+    // 组内竖线：同组连续的可见标签合成一段；组名行可见时从胶囊底边起，否则从首个可见组内标签的顶边起。
+    let mut rails: Vec<(usize, f64, f64)> = Vec::new();
+    for &(i, y) in &tabs {
+        let Some((g, start)) = member[i] else {
+            continue;
+        };
+        let end = y + TAB_ROW_H - GROUP_RAIL_INSET;
+        match rails.last_mut() {
+            Some(r) if r.0 == start => r.2 = end,
+            _ => {
+                let top = heads
+                    .iter()
+                    .find(|h| h.0 == g)
+                    .map_or(y, |h| h.1 + (GROUP_H + GROUP_CHIP_H) / 2.0);
+                rails.push((start, top, end));
+            }
+        }
+    }
     let all = first == 0 && tabs.len() == n;
     let content_h = if all { bottom - top } else { avail };
     let row = |y: f64, h: f64| BoxF {
@@ -382,9 +433,10 @@ pub fn tabs_layout(m: &OverlayModel, first: usize, follow: Option<usize>) -> Pan
         footer_y: (b.footer > 0.0).then_some(top + content_h + FOOTER_GAP),
         sections: heads
             .into_iter()
-            .map(|(li, y)| (li, row(y, SECTION_H)))
+            .map(|(li, y, h)| (li, row(y, h)))
             .collect(),
         scroll_thumb,
+        rails,
     }
 }
 
@@ -666,6 +718,7 @@ mod tests {
                     tile,
                     number: Some(k + 1),
                     active: k == 0,
+                    indent: false,
                 });
                 tile += 1;
             }
@@ -754,6 +807,135 @@ mod tests {
         assert_eq!(end.visible_rows, 16);
         let back = tabs_layout(&m, 56, Some(10));
         assert_eq!(back.first_row, 10);
+    }
+
+    /// 组名行放在组内第一个标签之上（高 `GROUP_H`，与段头一起放进 `sections`）；首个可见标签在组中间时不补组名行。
+    #[test]
+    fn tabs_layout_group_row_before_first_tab() {
+        let group = || TabLine::Group {
+            label: "Work".into(),
+            count: "2".into(),
+        };
+        let mut m = tabs_model(&[4], 2560, 1600, false);
+        m.tabs.as_mut().unwrap().lines.insert(1, group());
+        let l = tabs_layout(&m, 0, None);
+        assert_eq!(l.sections.len(), 1);
+        let (li, b) = l.sections[0];
+        assert_eq!((li, b.h, b.x), (1, GROUP_H, PADDING));
+        assert_eq!(b.y, frame(&l, 0).y + TAB_ROW_H + TAB_ROW_GAP);
+        assert_eq!(frame(&l, 1).y, b.y + GROUP_H);
+        assert_eq!(frame(&l, 2).y, frame(&l, 1).y + TAB_ROW_H + TAB_ROW_GAP);
+        assert_eq!(
+            l.height,
+            TOP + 4.0 * TAB_ROW_H + 3.0 * TAB_ROW_GAP + GROUP_H + PADDING
+        );
+        // 40 个标签放不下：组从第 11 个标签起。
+        let mut m = tabs_model(&[40], 1600, 1000, false);
+        m.tabs.as_mut().unwrap().lines.insert(10, group());
+        let at = tabs_layout(&m, 10, None);
+        assert_eq!(at.first_row, 10);
+        assert_eq!((at.sections[0].0, at.sections[0].1.y), (10, TOP));
+        assert_eq!(frame(&at, 10).y, TOP + GROUP_H);
+        let mid = tabs_layout(&m, 11, None);
+        assert_eq!(mid.first_row, 11);
+        assert!(mid.sections.is_empty());
+        assert_eq!(frame(&mid, 11).y, TOP);
+    }
+
+    /// 组内标签左侧的竖线（`rails`）：按组内第一个标签记，从组名胶囊底边连到组内最后一个可见标签底边之上
+    /// `GROUP_RAIL_INSET`；组名行不在可视区（从组中间起排）时从首个可见的组内标签顶边起；不缩进的标签不画。
+    #[test]
+    fn tabs_layout_rails_span_grouped_tabs() {
+        let group = || TabLine::Group {
+            label: "G".into(),
+            count: "2".into(),
+        };
+        let indent_tiles = |m: &mut OverlayModel, grouped: &dyn Fn(usize) -> bool| {
+            for line in &mut m.tabs.as_mut().unwrap().lines {
+                if let TabLine::Tab { tile, indent, .. } = line {
+                    *indent = grouped(*tile);
+                }
+            }
+        };
+        assert!(
+            tabs_layout(&tabs_model(&[4], 2560, 1600, false), 0, None)
+                .rails
+                .is_empty()
+        );
+        // 5 个标签：0 不分组，1、2 为一组，3 不分组，4 单独一组；组名行在 lines 的 1 与 5。
+        let mut m = tabs_model(&[5], 2560, 1600, false);
+        indent_tiles(&mut m, &|t| matches!(t, 1 | 2 | 4));
+        let lines = &mut m.tabs.as_mut().unwrap().lines;
+        lines.insert(4, group());
+        lines.insert(1, group());
+        let l = tabs_layout(&m, 0, None);
+        let chip_bottom = |l: &PanelLayout, li: usize| {
+            let (_, b) = l.sections.iter().find(|s| s.0 == li).expect("组名行可见");
+            b.y + (GROUP_H + GROUP_CHIP_H) / 2.0
+        };
+        let end = |l: &PanelLayout, i: usize| frame(l, i).y + TAB_ROW_H - GROUP_RAIL_INSET;
+        assert_eq!(
+            l.rails,
+            vec![
+                (1, chip_bottom(&l, 1), end(&l, 2)),
+                (4, chip_bottom(&l, 5), end(&l, 4))
+            ]
+        );
+        // 40 个标签每 5 个一组、从第 13 个起排：第一段从标签 12 的顶边起、到标签 14；第二段从组名胶囊起。
+        let mut m = tabs_model(&[40], 1600, 1000, false);
+        indent_tiles(&mut m, &|_| true);
+        let lines = &mut m.tabs.as_mut().unwrap().lines;
+        for k in (0..40).step_by(5).rev() {
+            lines.insert(k, group());
+        }
+        let l = tabs_layout(&m, 12, None);
+        assert_eq!(l.first_row, 12);
+        assert_eq!(l.rails[0], (10, frame(&l, 12).y, end(&l, 14)));
+        assert_eq!(l.rails[1], (15, chip_bottom(&l, 18), end(&l, 19)));
+    }
+
+    /// 40 个标签每 5 个一组、放不下时：从每个首行起排，以及跟随最后一个、某组中间一个与第一个，选中行都可见，标签
+    /// 与组名行都在内容区内，组名行紧挨在组内第一个标签之上，滚动条不越出内容区。
+    #[test]
+    fn tabs_layout_groups_scroll_keeps_selection_visible() {
+        let mut m = tabs_model(&[40], 1600, 1000, true);
+        let lines = &mut m.tabs.as_mut().unwrap().lines;
+        for k in (0..40).step_by(5).rev() {
+            lines.insert(
+                k,
+                TabLine::Group {
+                    label: "G".into(),
+                    count: "5".into(),
+                },
+            );
+        }
+        let avail = 800.0 - 2.0 * PADDING - (TABS_HEAD_H + TABS_HEAD_GAP) - (FOOTER_GAP + LINE_H);
+        let cases = (0..40)
+            .map(|f| (f, None))
+            .chain([(0, Some(39)), (0, Some(22)), (30, Some(0))]);
+        for (first, follow) in cases {
+            let l = tabs_layout(&m, first, follow);
+            if let Some(i) = follow {
+                assert!(l.items[i].is_some(), "follow={i}");
+            }
+            let rows = l.items.iter().flatten().map(|b| b.frame);
+            for b in rows.chain(l.sections.iter().map(|(_, b)| *b)) {
+                assert!(
+                    b.y >= TOP && b.y + b.h <= TOP + avail,
+                    "first={first} follow={follow:?} {b:?}"
+                );
+            }
+            for &(li, b) in &l.sections {
+                let tile = li / 6 * 5;
+                assert_eq!((li % 6, b.h), (0, GROUP_H), "first={first}");
+                assert_eq!(frame(&l, tile).y, b.y + GROUP_H, "first={first}");
+            }
+            let t = l.scroll_thumb.expect("放不下时有滚动条");
+            assert!(
+                t.y >= TOP && t.y + t.h <= TOP + avail + 1e-9,
+                "first={first} follow={follow:?}"
+            );
+        }
     }
 
     #[test]

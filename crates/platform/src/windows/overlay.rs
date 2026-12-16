@@ -10,11 +10,11 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use tabtile_core::switcher::{
-    BADGE_H, BADGE_RADIUS, CARD_HEAD, CARD_HEAD_GAP, CARD_PAD, FOOTER_GAP, GAP, ICON_BADGE_INSET,
-    ICON_BADGE_MAX_W, ICON_INSET, LINE_H, LIST_ICON, NAME_H, NAME_MIN_W, OverlayTheme, PADDING,
-    PanelLayout, RING_INSET, RING_RADIUS, RING_WIDTH, ROW_H, Rgba, Style, TABS_HEAD_H, TILE,
-    TITLE_H, TabLine, icons_height, icons_row_y, icons_view, middle_ellipsis, overlay_theme,
-    pill_width,
+    BADGE_H, BADGE_RADIUS, CARD_HEAD, CARD_HEAD_GAP, CARD_PAD, FOOTER_GAP, GAP, GROUP_CHIP_H,
+    GROUP_INDENT, ICON_BADGE_INSET, ICON_BADGE_MAX_W, ICON_INSET, LINE_H, LIST_ICON, NAME_H,
+    NAME_MIN_W, OverlayTheme, PADDING, PanelLayout, RING_INSET, RING_RADIUS, RING_WIDTH, ROW_H,
+    Rgba, Style, TABS_HEAD_H, TILE, TITLE_H, TabLine, icons_height, icons_row_y, icons_view,
+    middle_ellipsis, overlay_theme, pill_width,
 };
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{
@@ -795,9 +795,11 @@ fn draw_tabs(
             fmt(13.0, DWRITE_FONT_WEIGHT_MEDIUM)?,
             fmt(12.0, DWRITE_FONT_WEIGHT_NORMAL)?,
             fmt(15.0, DWRITE_FONT_WEIGHT_NORMAL)?,
+            fmt(12.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?,
         ))
     })();
-    let (Some(view), Some((head_f, f13, section_f, f12, title_f))) = (model.tabs.as_ref(), formats)
+    let (Some(view), Some((head_f, f13, section_f, f12, title_f, group_f))) =
+        (model.tabs.as_ref(), formats)
     else {
         return footer(t);
     };
@@ -846,10 +848,59 @@ fn draw_tabs(
         );
         part("heading".into());
 
+        // 序号列按全部行中最长的序号定宽；组名行与标签标题都从序号列之后起。
+        let mut info = vec![(None, false, false); model.tiles.len()];
+        for line in &view.lines {
+            if let TabLine::Tab {
+                tile,
+                number,
+                active,
+                indent,
+            } = line
+                && let Some(slot) = info.get_mut(*tile)
+            {
+                *slot = (*number, *active, *indent);
+            }
+        }
+        let longest = info.iter().filter_map(|(n, _, _)| *n).max().unwrap_or(1);
+        let num_w = width(&longest.to_string(), &f13).max(22.0 * s);
+        let active_text = tabtile_core::i18n::TAB_ACTIVE.text(model.lang);
+        let active_w = width(active_text, &f12);
+
         // 段头：窗口轮廓 16、间距 8、名称；标签数右对齐；名称与标签数之间是细线（两侧各留 10）。
+        // 组名行：组名（主文字色加粗）与标签数（次要色）放进中性浅底胶囊（高 `GROUP_CHIP_H`、左右内边距 8、两者间隔 6），
+        // 胶囊内文字与未分组标签的标题左对齐；与普通标签的区别只靠底色与字重，不用强调色（强调色只给选中框）。
+        let title_col = 12.0 * s + num_w + 14.0 * s;
         for &(li, b) in &l.sections {
-            let Some(TabLine::Section { label, count }) = view.lines.get(li) else {
-                continue;
+            let (label, count) = match view.lines.get(li) {
+                Some(TabLine::Section { label, count }) => (label, count),
+                Some(TabLine::Group { label, count }) => {
+                    let (x, y, w, h) = (px(b.x), px(b.y), px(b.w), px(b.h));
+                    let x0 = x + title_col;
+                    let count_w = width(count, &f12);
+                    let label_w = width(label, &group_f)
+                        .min(x + w - 12.0 * s - 8.0 * s - count_w - 6.0 * s - x0)
+                        .max(0.0);
+                    let chip_h = px(GROUP_CHIP_H);
+                    let chip = D2D1_ROUNDED_RECT {
+                        rect: rect_f(
+                            x0 - 8.0 * s,
+                            y + (h - chip_h) / 2.0,
+                            8.0 * s + label_w + 6.0 * s + count_w + 8.0 * s,
+                            chip_h,
+                        ),
+                        radiusX: chip_h / 2.0,
+                        radiusY: chip_h / 2.0,
+                    };
+                    t.FillRoundedRectangle(&chip, &brush(D2D1_COLOR_F { a: 0.10, ..p.fg })?);
+                    draw_text(t, label, &group_f, rect_f(x0, y, label_w, h), &brush(p.fg)?);
+                    part(format!("group:{li}"));
+                    let cx = x0 + label_w + 6.0 * s;
+                    draw_text(t, count, &f12, rect_f(cx, y, count_w, h), &brush(p.fg2)?);
+                    part(format!("count:{li}"));
+                    continue;
+                }
+                _ => continue,
             };
             let (x, y, w, h) = (px(b.x), px(b.y), px(b.w), px(b.h));
             let (gx, gy) = (x + 12.0 * s, y + (h - 14.0 * s) / 2.0);
@@ -911,23 +962,18 @@ fn draw_tabs(
             }
         }
 
-        // 标签行：序号列按全部行中最长的序号定宽。
-        let mut info = vec![(None, false); model.tiles.len()];
-        for line in &view.lines {
-            if let TabLine::Tab {
-                tile,
-                number,
-                active,
-            } = line
-                && let Some(slot) = info.get_mut(*tile)
-            {
-                *slot = (*number, *active);
-            }
+        // 组内竖线：宽 2，中心对准胶囊左端圆弧的切点（标题列右侧 2），先于标签行画，选中框盖在它上面。
+        let rail_fill = brush(D2D1_COLOR_F { a: 0.45, ..p.fg2 })?;
+        for &(start, top, bottom) in &l.rails {
+            let rail = D2D1_ROUNDED_RECT {
+                rect: rect_f(pad + title_col + s, px(top), 2.0 * s, px(bottom - top)),
+                radiusX: s,
+                radiusY: s,
+            };
+            t.FillRoundedRectangle(&rail, &rail_fill);
+            part(format!("rail:{start}"));
         }
-        let longest = info.iter().filter_map(|(n, _)| *n).max().unwrap_or(1);
-        let num_w = width(&longest.to_string(), &f13).max(22.0 * s);
-        let active_text = tabtile_core::i18n::TAB_ACTIVE.text(model.lang);
-        let active_w = width(active_text, &f12);
+
         for (i, (tile, b)) in model.tiles.iter().zip(&l.items).enumerate() {
             let Some(b) = b else { continue };
             let (x, y, w, h) = (px(b.frame.x), px(b.frame.y), px(b.frame.w), px(b.frame.h));
@@ -942,7 +988,7 @@ fn draw_tabs(
                 t.DrawRoundedRectangle(&row, &brush(p.ring)?, 2.0 * s, None);
             }
             part(format!("tab:{i}"));
-            let (number, active) = info[i];
+            let (number, active, indent) = info[i];
             if let Some(n) = number {
                 let text = n.to_string();
                 let nw = width(&text, &f13);
@@ -976,7 +1022,7 @@ fn draw_tabs(
                 part(format!("check:{i}"));
                 text_right = cx - 12.0 * s;
             }
-            let title_x = x + 12.0 * s + num_w + 14.0 * s;
+            let title_x = x + title_col + if indent { px(GROUP_INDENT) } else { 0.0 };
             let title_w = (text_right - title_x).max(0.0);
             let title = middle_ellipsis(&tile.title, f64::from(title_w), |t| {
                 f64::from(text_width(dwrite, t, &title_f))

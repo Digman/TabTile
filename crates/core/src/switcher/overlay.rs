@@ -4,7 +4,7 @@ use super::layout::{DEFAULT_ASPECT, FOOTER_GAP, LINE_H, PanelLayout, TITLE_GAP, 
 use super::model::{AppId, Badge, ItemId};
 use super::session::Session;
 use super::tab_session::{ConfirmKind, TabSession};
-use super::tabs::Browser;
+use super::tabs::{Browser, TabGroup, split_group};
 use super::{OverlayPosition, Style};
 use crate::geometry::{Display, Rect};
 use crate::i18n::{self, Label, Lang};
@@ -113,12 +113,15 @@ pub struct TabsView {
 pub enum TabLine {
     /// 段头（多个窗口时每段一行）：窗口名与标签数；窗口项的计数为空串，不画。
     Section { label: String, count: String },
+    /// 组名行：放在同一标签组的连续标签之前，`label` 为组名（未命名的组为“未命名分组”），`count` 为这些标签的数目。
+    Group { label: String, count: String },
     /// 一个标签或窗口项：`tile` 为 `OverlayModel::tiles` 下标，`number` 为段内序号（窗口项为 None），
-    /// `active` 只在已知是所在窗口的当前标签时为真（当前未知与窗口项都不画对勾）。
+    /// `active` 只在已知是所在窗口的当前标签时为真（当前未知与窗口项都不画对勾），`indent` 为在标签组里（标题缩进）。
     Tab {
         tile: usize,
         number: Option<usize>,
         active: bool,
+        indent: bool,
     },
 }
 
@@ -280,8 +283,30 @@ pub fn tabs_overlay_model(
             };
             lines.push(TabLine::Section { label, count });
         }
-        for (i, tab) in w.tabs.iter().enumerate() {
-            let title = match tab.title.as_str() {
+        // 窗口项的标题是窗口标题，不拆组说明。
+        let parts: Vec<(&str, Option<TabGroup>)> = w
+            .tabs
+            .iter()
+            .map(|t| match w.entry {
+                true => (t.title.as_str(), None),
+                false => split_group(&t.title),
+            })
+            .collect();
+        for (i, (tab, &(title, group))) in w.tabs.iter().zip(&parts).enumerate() {
+            if let Some(g) = group.filter(|_| i == 0 || parts[i - 1].1 != group) {
+                let run = parts[i..].iter().take_while(|p| p.1 == group).count();
+                lines.push(TabLine::Group {
+                    label: match g {
+                        TabGroup::Named(name) => name.to_owned(),
+                        TabGroup::Unnamed => i18n::UNNAMED_GROUP.text(lang).to_owned(),
+                    },
+                    count: match run {
+                        1 => i18n::ONE_TAB.text(lang).to_owned(),
+                        n => lang.tab_count(n),
+                    },
+                });
+            }
+            let title = match title {
                 "" if w.entry => lang.tab_window(w.number),
                 "" => lang.untitled_tab(i + 1),
                 title => title.to_owned(),
@@ -290,6 +315,7 @@ pub fn tabs_overlay_model(
                 tile: tiles.len(),
                 number: (!w.entry).then_some(i + 1),
                 active: !w.entry && tab.active == Some(true),
+                indent: group.is_some(),
             });
             tiles.push(Tile {
                 app: c.app.to_owned(),
@@ -825,7 +851,8 @@ mod tests {
             TabLine::Tab {
                 tile: 1,
                 number: Some(2),
-                active: true
+                active: true,
+                indent: false
             }
         ));
         assert!(matches!(
@@ -833,7 +860,8 @@ mod tests {
             TabLine::Tab {
                 tile: 4,
                 number: Some(1),
-                active: true
+                active: true,
+                indent: false
             }
         ));
         assert_eq!(
@@ -846,6 +874,58 @@ mod tests {
         assert_eq!(m.tiles[2].title, "c");
         assert_eq!(m.hint, Some(i18n::TABS_HINT.text(Lang::Zh)));
         assert_eq!(m.prompt, None);
+    }
+
+    /// 同一组的连续标签前加一行组名（名称与标签数），组内标签缩进、标题去掉组说明；序号仍按窗口内顺序连续编，
+    /// 相邻的两个组各有一行组名。
+    #[test]
+    fn tabs_model_groups_get_header_and_indent() {
+        let s = tabs_session(vec![tab_strip(
+            1,
+            &[
+                "a",
+                "b - Part of group Work",
+                "c - Part of group Work",
+                "d",
+                "e - Part of unnamed group",
+                "f - Part of group Work",
+            ],
+            0,
+            false,
+        )]);
+        let m = tabs_overlay_model(
+            &s,
+            &chrome(true, false, None),
+            &display(0, 2560, 1.0),
+            Lang::Zh,
+        );
+        let tab = |tile: usize, indent: bool| TabLine::Tab {
+            tile,
+            number: Some(tile + 1),
+            active: tile == 0,
+            indent,
+        };
+        let group = |label: &str, count: &str| TabLine::Group {
+            label: label.into(),
+            count: count.into(),
+        };
+        assert_eq!(
+            m.tabs.as_ref().unwrap().lines,
+            vec![
+                tab(0, false),
+                group("Work", "2 个标签页"),
+                tab(1, true),
+                tab(2, true),
+                tab(3, false),
+                group("未命名分组", "1 个标签页"),
+                tab(4, true),
+                group("Work", "1 个标签页"),
+                tab(5, true),
+            ]
+        );
+        let titles: Vec<&str> = m.tiles.iter().map(|t| t.title.as_str()).collect();
+        assert_eq!(titles, ["a", "b", "c", "d", "e", "f"]);
+        assert_eq!(m.tabs.as_ref().unwrap().position, "2 / 6");
     }
 
     #[test]
@@ -885,7 +965,8 @@ mod tests {
             TabLine::Tab {
                 tile: 2,
                 number: None,
-                active: false
+                active: false,
+                indent: false
             }
         ));
         assert_eq!(m.tiles[2].title, "窗口 2");

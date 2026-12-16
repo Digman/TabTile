@@ -31,11 +31,11 @@ use objc2_quartz_core::{
     kCATruncationEnd,
 };
 use tabtile_core::switcher::{
-    BADGE_H, BADGE_RADIUS, BoxF, CARD_HEAD, CARD_HEAD_GAP, CARD_PAD, FOOTER_GAP, GAP,
-    ICON_BADGE_INSET, ICON_BADGE_MAX_W, ICON_INSET, LINE_H, LIST_ICON, NAME_H, NAME_MIN_W,
-    OverlayTheme, PADDING, PanelLayout, RING_INSET, RING_RADIUS, RING_WIDTH, ROW_GAP, ROW_H, Rgba,
-    Style, TAB_ROW_GAP, TAB_ROW_H, TABS_HEAD_H, TILE, TITLE_H, TabLine, icons_height, icons_row_y,
-    icons_view, middle_ellipsis, overlay_theme, pill_width,
+    BADGE_H, BADGE_RADIUS, BoxF, CARD_HEAD, CARD_HEAD_GAP, CARD_PAD, FOOTER_GAP, GAP, GROUP_CHIP_H,
+    GROUP_INDENT, ICON_BADGE_INSET, ICON_BADGE_MAX_W, ICON_INSET, LINE_H, LIST_ICON, NAME_H,
+    NAME_MIN_W, OverlayTheme, PADDING, PanelLayout, RING_INSET, RING_RADIUS, RING_WIDTH, ROW_GAP,
+    ROW_H, Rgba, Style, TAB_ROW_GAP, TAB_ROW_H, TABS_HEAD_H, TILE, TITLE_H, TabLine, icons_height,
+    icons_row_y, icons_view, middle_ellipsis, overlay_theme, pill_width,
 };
 
 use super::event_loop;
@@ -991,8 +991,62 @@ fn layout_tabs(
     name(&heading, "heading");
     root.addSublayer(&heading);
 
+    // 序号列按全部行中最长的序号定宽；组名行与标签标题都从序号列之后起。
+    let mut info = vec![(None, false, false); model.tiles.len()];
+    for line in &view.lines {
+        if let TabLine::Tab {
+            tile,
+            number,
+            active,
+            indent,
+        } = line
+            && let Some(slot) = info.get_mut(*tile)
+        {
+            *slot = (*number, *active, *indent);
+        }
+    }
+    let longest = info.iter().filter_map(|(n, _, _)| *n).max().unwrap_or(1);
+    let num_w = measure(&longest.to_string(), 13.0).width.ceil().max(22.0);
+    let active_text = tabtile_core::i18n::TAB_ACTIVE.text(model.lang);
+    let active_w = measure(active_text, 12.0).width.ceil();
+
     // 段头：窗口轮廓 16、间距 8、名称；标签数右对齐；名称与标签数之间是细线（两侧各留 10）。
+    // 组名行：组名（主文字色加粗）与标签数（次要色）放进中性浅底胶囊（高 `GROUP_CHIP_H`、左右内边距 8、两者间隔 6），
+    // 胶囊内文字与未分组标签的标题左对齐；与普通标签的区别只靠底色与字重，不用强调色（强调色只给选中框）。
+    let title_col = 12.0 + num_w + 14.0;
+    let chip_fill = cg(Rgba { a: 0.10, ..t.fg });
     for &(li, b) in &l.sections {
+        if let Some(TabLine::Group { label, count }) = view.lines.get(li) {
+            let (y, h) = (b.y, b.h);
+            let x0 = b.x + title_col;
+            let count_w = measure(count, 12.0).width.ceil();
+            let group = line(label, 12.0, &fg, (x0, y, 0.0, h));
+            // SAFETY: 读取系统字重常量。
+            weighted(&group, 12.0, unsafe { NSFontWeightSemibold });
+            let label_w = group
+                .preferredFrameSize()
+                .width
+                .ceil()
+                .min(b.x + b.w - 12.0 - 8.0 - count_w - 6.0 - x0)
+                .max(0.0);
+            let mut frame = group.frame();
+            frame.size.width = label_w;
+            group.setFrame(frame);
+            let chip = CALayer::new();
+            chip.setFrame(CGRect::new(
+                CGPoint::new(x0 - 8.0, y + (h - GROUP_CHIP_H) / 2.0),
+                CGSize::new(8.0 + label_w + 6.0 + count_w + 8.0, GROUP_CHIP_H),
+            ));
+            chip.setCornerRadius(GROUP_CHIP_H / 2.0);
+            chip.setBackgroundColor(Some(&chip_fill));
+            root.addSublayer(&chip);
+            name(&group, &format!("group:{li}"));
+            root.addSublayer(&group);
+            let c = line(count, 12.0, &fg2, (x0 + label_w + 6.0, y, count_w, h));
+            name(&c, &format!("count:{li}"));
+            root.addSublayer(&c);
+            continue;
+        }
         let Some(TabLine::Section { label, count }) = view.lines.get(li) else {
             continue;
         };
@@ -1064,23 +1118,20 @@ fn layout_tabs(
         }
     }
 
-    // 标签行：序号列按全部行中最长的序号定宽。
-    let mut info = vec![(None, false); model.tiles.len()];
-    for line in &view.lines {
-        if let TabLine::Tab {
-            tile,
-            number,
-            active,
-        } = line
-            && let Some(slot) = info.get_mut(*tile)
-        {
-            *slot = (*number, *active);
-        }
+    // 组内竖线：宽 2，中心对准胶囊左端圆弧的切点（标题列右侧 2），画在标签行之下，选中框盖在它上面。
+    let rail_fill = cg(Rgba { a: 0.45, ..t.fg2 });
+    for &(start, top, bottom) in &l.rails {
+        let rail = CALayer::new();
+        rail.setFrame(CGRect::new(
+            CGPoint::new(PADDING + title_col + 1.0, top),
+            CGSize::new(2.0, bottom - top),
+        ));
+        rail.setCornerRadius(1.0);
+        rail.setBackgroundColor(Some(&rail_fill));
+        name(&rail, &format!("rail:{start}"));
+        root.addSublayer(&rail);
     }
-    let longest = info.iter().filter_map(|(n, _)| *n).max().unwrap_or(1);
-    let num_w = measure(&longest.to_string(), 13.0).width.ceil().max(22.0);
-    let active_text = tabtile_core::i18n::TAB_ACTIVE.text(model.lang);
-    let active_w = measure(active_text, 12.0).width.ceil();
+
     for (i, (tile, b)) in model.tiles.iter().zip(&l.items).enumerate() {
         let Some(b) = b else { continue };
         let (w, h) = (b.frame.w, b.frame.h);
@@ -1094,7 +1145,7 @@ fn layout_tabs(
             row.setBorderColor(Some(&ring));
         }
         name(&row, &format!("tab:{i}"));
-        let (number, active) = info[i];
+        let (number, active, indent) = info[i];
         if let Some(n) = number {
             let num = line(
                 &n.to_string(),
@@ -1124,7 +1175,7 @@ fn layout_tabs(
             row.addSublayer(&check);
             text_right = label_x - 4.0 - 14.0 - 12.0;
         }
-        let title_x = 12.0 + num_w + 14.0;
+        let title_x = title_col + if indent { GROUP_INDENT } else { 0.0 };
         let title_w = (text_right - title_x).max(0.0);
         let title = middle_ellipsis(&tile.title, title_w, |s| measure(s, 15.0).width);
         row.addSublayer(&line(&title, 15.0, &fg, (title_x, 0.0, title_w, h)));
