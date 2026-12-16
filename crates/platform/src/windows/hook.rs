@@ -6,7 +6,7 @@
 use std::collections::{HashSet, VecDeque};
 
 use tabtile_core::shortcut::{Key, Mods, Shortcut};
-use tabtile_core::switcher::{NavKey, NoIntercept, TriggerSpec, session_key};
+use tabtile_core::switcher::{NavKey, NoIntercept, TriggerSpec, session_key, session_passthrough};
 
 use super::keymap;
 
@@ -45,6 +45,8 @@ pub struct HookState {
     mods: Mods,
     session: Option<Session>,
     pressed: HashSet<u16>,
+    /// 会话中放行了按下的键（组合键与功能键），它们的抬起也放行，免得前台应用以为键一直按着。
+    passed: HashSet<u16>,
     /// 有修饰键按下后，系统还没有看到任何其他键。此时吞掉按键会让系统以为修饰键是单独按下的：
     /// 单独的 Alt 激活菜单栏、单独的 Shift 切换输入法中英文、单独的 Win 打开开始菜单。
     fresh: bool,
@@ -69,6 +71,7 @@ impl HookState {
     pub fn end_session(&mut self) {
         self.session = None;
         self.pressed.clear();
+        self.passed.clear();
     }
 }
 
@@ -186,12 +189,22 @@ pub fn decide(
     let key = key_for(ev.vk, ev.scan);
     if let Some(s) = state.session.as_ref() {
         if !ev.down {
+            if state.passed.remove(&ev.vk) {
+                return (Verdict::Pass, Vec::new());
+            }
             state.pressed.remove(&ev.vk);
             return (Verdict::Swallow, Vec::new());
         }
+        let nav = key.and_then(|k| session_key(&s.forward, k, state.mods));
+        // 切换器用不到的组合键与功能键（F1–F24、PrintScreen）放行；系统已看到修饰键之后的键，不必再注入无操作键。
+        let function_key = (0x70..=0x87).contains(&ev.vk) || ev.vk == 0x2C;
+        if nav.is_none() && session_passthrough(state.mods, function_key) {
+            state.passed.insert(ev.vk);
+            state.fresh = false;
+            return (Verdict::Pass, Vec::new());
+        }
         let repeat = !state.pressed.insert(ev.vk);
-        let mut out: Vec<HookMsg> = key
-            .and_then(|k| session_key(&s.forward, k, state.mods))
+        let mut out: Vec<HookMsg> = nav
             .map(|key| HookMsg::Key { key, repeat })
             .into_iter()
             .collect();
@@ -689,16 +702,58 @@ mod tests {
         assert_eq!(out[4], (Verdict::Pass, vec![]));
     }
 
+    /// 会话中切换器不用的键：带 Ctrl、Alt、Win 的组合与功能键（F1–F24、PrintScreen）连同抬起一起放行，让截图等全局快捷键
+    /// 可用；不带这些修饰键的键（松开 Alt 后按字母、只按 Shift 加字母）按下与抬起都吞掉，以免输进后面的应用。
     #[test]
-    fn other_keys_swallowed_in_session() {
+    fn other_keys_in_session_pass_only_as_combo_or_function_key() {
+        const A: u16 = 0x41;
+        const S: u16 = 0x53;
+        const LWIN: u16 = 0x5B;
         let mut s = HookState::default();
         let out = run(
             &mut s,
             &default_cfg(),
-            &[(ALT, true), (TAB, true), (0x74, true), (0x74, false)],
+            &[
+                (ALT, true),
+                (TAB, true),
+                (A, true),
+                (A, false),
+                (ALT, false),
+                (0x74, true),
+                (0x74, false),
+                (0x2C, true),
+                (0x2C, false),
+                (A, true),
+                (A, false),
+                (SHIFT, true),
+                (A, true),
+                (A, false),
+                (SHIFT, false),
+                (LWIN, true),
+                (SHIFT, true),
+                (S, true),
+                (S, false),
+                (W, true),
+            ],
         );
-        assert_eq!(out[2], (Verdict::Swallow, vec![]));
-        assert_eq!(out[3], (Verdict::Swallow, vec![]));
+        let verdicts: Vec<Verdict> = out.iter().map(|o| o.0).collect();
+        use Verdict::{Pass, Swallow};
+        assert_eq!(
+            verdicts,
+            [
+                Pass, Swallow, Pass, Pass, Pass, Pass, Pass, Pass, Pass, Swallow, Swallow, Pass,
+                Swallow, Swallow, Pass, Pass, Pass, Pass, Pass, Swallow,
+            ]
+        );
+        // 放行的组合让系统看到了修饰键之后的键，不再注入无操作键；Win+W 仍是关闭动作。
+        assert!(out[2].1.is_empty() && out[17].1.is_empty());
+        assert_eq!(
+            out[19].1,
+            vec![HookMsg::Key {
+                key: NavKey::Action(tabtile_core::switcher::ActionKey::Close),
+                repeat: false
+            }]
+        );
         // 会话外的普通键放行。
         let mut s = HookState::default();
         assert_eq!(

@@ -340,6 +340,13 @@ pub fn session_key(set: &Shortcut, key: Key, held: Mods) -> Option<NavKey> {
     }
 }
 
+/// 会话内 `session_key` 不用的一次按下是否放行给系统与其他应用：带 Ctrl、Alt、Cmd（Windows 为 Win）的组合与
+/// 功能键（`function_key`，由平台按键码判断）放行，让截图等全局快捷键在切换器打开时可用；其余键（不带修饰键或只带
+/// Shift，会输入文字）吞掉，以免输进切换器后面的应用。
+pub fn session_passthrough(held: Mods, function_key: bool) -> bool {
+    function_key || held.ctrl || held.alt || held.cmd
+}
+
 /// 把 `count` 项按每行 `columns` 个（至少 1）切成等长行，最后一行可以较短。
 fn equal_rows(count: usize, columns: usize) -> Vec<usize> {
     let c = columns.max(1);
@@ -420,6 +427,23 @@ mod tests {
             s.input(key(NavKey::Enter, 0)),
             vec![Output::SwitchTo(ItemId::Window(3))]
         );
+    }
+
+    /// 切换器不用的键：带 Ctrl、Alt、Cmd（Windows 为 Win）的组合与功能键放行；不带修饰键或只带 Shift 的键吞掉。
+    #[test]
+    fn session_passthrough_combos_and_function_keys() {
+        let m = |ctrl, alt, shift, cmd| Mods {
+            ctrl,
+            alt,
+            shift,
+            cmd,
+        };
+        assert!(!session_passthrough(m(false, false, false, false), false));
+        assert!(!session_passthrough(m(false, false, true, false), false));
+        assert!(session_passthrough(m(true, false, false, false), false));
+        assert!(session_passthrough(m(false, true, false, false), false));
+        assert!(session_passthrough(m(false, false, true, true), false));
+        assert!(session_passthrough(m(false, false, false, false), true));
     }
 
     #[test]

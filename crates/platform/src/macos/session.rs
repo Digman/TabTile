@@ -16,7 +16,7 @@ use objc2_core_graphics::{
     CGEventTapOptions, CGEventTapPlacement, CGEventTapProxy, CGEventType,
 };
 use tabtile_core::shortcut::{Mods, Shortcut};
-use tabtile_core::switcher::{exception_blocks, session_key};
+use tabtile_core::switcher::{exception_blocks, session_key, session_passthrough};
 
 use super::cmdtab::{self, CmdTabRecord};
 use super::{ax, event_loop, hotkey, keymap, mainq, private, tracking};
@@ -448,7 +448,8 @@ fn create_tap() -> Option<CFRetained<CFMachPort>> {
     Some(tap)
 }
 
-/// 会话拦截回调：映射并吞掉按下事件，抬起与修饰键放行；按住键中任一个松开时发一次 `HoldReleased`。
+/// 会话拦截回调：切换器用到的按下映射后吞掉；用不到的按下中，组合键与功能键放行（截图等全局快捷键可用，见
+/// `session_passthrough`），其余吞掉；抬起与修饰键放行。按住键中任一个松开时发一次 `HoldReleased`。
 /// 事件经主队列按顺序投递，回调立即返回。
 unsafe extern "C-unwind" fn on_tap(
     _proxy: CGEventTapProxy,
@@ -484,11 +485,12 @@ unsafe extern "C-unwind" fn on_tap(
                 CGEvent::integer_value_field(Some(e), CGEventField::KeyboardEventAutorepeat) != 0;
             // 事件时间戳为开机以来的纳秒（与 now_ms 同一时钟），主线程忙时回调延后执行也按实际按下时刻计时。
             let at_ms = CGEvent::timestamp(Some(e)) / 1_000_000;
-            if let Some(nav) =
+            let Some(nav) =
                 keymap::key_for_carbon(code).and_then(|k| session_key(&s.forward, k, held))
-            {
-                out = Some(Some((nav, repeat, at_ms)));
-            }
+            else {
+                return !session_passthrough(held, keymap::is_function_key(code));
+            };
+            out = Some(Some((nav, repeat, at_ms)));
             return true;
         }
         // 抬起事件一律放行：吞掉触发键的抬起时，Carbon 认为该热键一直按着，下一次按同一组合不再触发。

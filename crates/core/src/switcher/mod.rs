@@ -28,7 +28,9 @@ pub use overlay::{
     overlay_model, pill_width, tabs_overlay_model,
 };
 pub use recency::{MAX_APPS, MAX_WINDOWS, Recency};
-pub use session::{ActionKey, Input, NavKey, Output, QUIT_CONFIRM_MS, Session, session_key};
+pub use session::{
+    ActionKey, Input, NavKey, Output, QUIT_CONFIRM_MS, Session, session_key, session_passthrough,
+};
 pub use tab_session::{ConfirmKind, TabOutput, TabSession, TabWindow};
 pub use tabs::{
     Browser, DialogCheck, MEMORY_LABELS, SelectOps, TabClose, TabGroup, TabId, TabInfo, TabRead,

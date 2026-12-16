@@ -31,6 +31,19 @@ pub fn key_for_carbon(code: u32) -> Option<Key> {
         .find(|k| carbon_keycode(*k) == Some(code))
 }
 
+/// Carbon 虚拟键码是否为功能键 F1–F20（会话中按它放行给其他应用的全局快捷键）。
+pub fn is_function_key(code: u32) -> bool {
+    const F13_TO_F20: [u32; 8] = [0x69, 0x6B, 0x71, 0x6A, 0x40, 0x4F, 0x50, 0x5A];
+    F13_TO_F20.contains(&code)
+        || key_for_carbon(code).is_some_and(|k| {
+            use Key::*;
+            matches!(
+                k,
+                F1 | F2 | F3 | F4 | F5 | F6 | F7 | F8 | F9 | F10 | F11 | F12
+            )
+        })
+}
+
 /// 修饰键组合对应的 Carbon 修饰键位：⌘ 0x100、⇧ 0x200、⌥ 0x800、⌃ 0x1000。
 pub fn carbon_mods(m: Mods) -> u32 {
     [
@@ -64,6 +77,17 @@ mod tests {
         assert_eq!(k(Key::Equal), 0x18);
         assert_eq!(k(Key::Minus), 0x1B);
         assert!(Key::ALL.iter().all(|&key| carbon_keycode(key).is_some()));
+    }
+
+    /// F1–F20 是功能键；字母、数字、方向键不是。
+    #[test]
+    fn function_keys() {
+        for code in [0x7A, 0x6F, 0x69, 0x6B, 0x71, 0x6A, 0x40, 0x4F, 0x50, 0x5A] {
+            assert!(is_function_key(code), "{code:#x}");
+        }
+        for code in [0x00, 0x15, 0x7B, 0x31, 0x24] {
+            assert!(!is_function_key(code), "{code:#x}");
+        }
     }
 
     #[test]
