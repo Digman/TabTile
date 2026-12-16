@@ -11,8 +11,8 @@ use std::ptr::NonNull;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use objc2_application_services::{AXError, AXUIElement};
-use objc2_core_foundation::{CFArray, CFBoolean, CFNumber, CFRetained, CFString, CFType};
+use objc2_application_services::{AXError, AXUIElement, AXValue, AXValueType};
+use objc2_core_foundation::{CFArray, CFBoolean, CFNumber, CFRetained, CFString, CFType, CGPoint};
 use tabtile_core::repeat::WindowKey;
 use tabtile_core::switcher::{
     Browser, DialogCheck, MEMORY_LABELS, SelectOps, TabClose, TabId, TabInfo, TabRead, TabRef,
@@ -64,6 +64,8 @@ trait Tree {
     fn text(&self, e: &Self::Elem, name: &str) -> Result<Option<String>, Fail>;
     /// 数值或布尔属性表示的真假（非 0 为真）；没有该属性、没有值或类型不符时为 None。
     fn flag(&self, e: &Self::Elem, name: &str) -> Result<Option<bool>, Fail>;
+    /// 元素左上角的屏幕位置 `AXPosition`（x, y）；没有该属性、没有值或类型不符时为 None。
+    fn origin(&self, e: &Self::Elem) -> Result<Option<(f64, f64)>, Fail>;
     /// 元素支持的动作名（含自定义动作的完整描述）。
     fn actions(&self, e: &Self::Elem) -> Result<Vec<String>, Fail>;
 }
@@ -137,6 +139,7 @@ fn find_strip<T: Tree>(t: &T, window: &T::Elem, browser: Browser) -> Result<Stri
         if depth > 0 && container_role(t, &e, &role, browser).map_err(nested)? {
             let mut tabs = Vec::new();
             strip_tabs(t, &e, 1, &mut tabs).map_err(nested)?;
+            let tabs = screen_order(t, tabs).map_err(nested)?;
             if !tabs.is_empty() && found.replace(tabs).is_some() {
                 return Ok(Strip::Many);
             }
@@ -156,24 +159,42 @@ fn find_strip<T: Tree>(t: &T, window: &T::Elem, browser: Browser) -> Result<Stri
     Ok(found.map_or(Strip::None, Strip::One))
 }
 
-/// 在标签栏容器里按先序收集标签（`AXRadioButton`），`level` 为 `e` 的子元素所在层（容器的子元素为第 1 层）：穿过
-/// 分组与滚动区域（垂直标签栏把标签放在滚动区域里；放在嵌套分组里的标签按出现顺序与分组外的交错），不进入
-/// `AXWebArea` 与标签本身，第 `STRIP_DEPTH` 层的元素不再展开。
+/// 在标签栏容器里按先序收集标签（`AXRadioButton`）及其所在层，`level` 为 `e` 的子元素所在层（容器的子元素为
+/// 第 1 层）：穿过分组与滚动区域（垂直标签栏把标签放在滚动区域里），不进入 `AXWebArea` 与标签本身，第
+/// `STRIP_DEPTH` 层的元素不再展开。
 fn strip_tabs<T: Tree>(
     t: &T,
     e: &T::Elem,
     level: usize,
-    tabs: &mut Vec<T::Elem>,
+    tabs: &mut Vec<(T::Elem, usize)>,
 ) -> Result<(), Fail> {
     for k in t.elements(e, "AXChildren")? {
         match t.text(&k, "AXRole")?.as_deref() {
-            Some("AXRadioButton") => tabs.push(k),
+            Some("AXRadioButton") => tabs.push((k, level)),
             Some("AXWebArea") => {}
             _ if level < STRIP_DEPTH => strip_tabs(t, &k, level + 1, tabs)?,
             _ => {}
         }
     }
     Ok(())
+}
+
+/// 把 `strip_tabs` 收集的标签排成屏幕上的顺序：标签都在同一层时就是先序；分处不同层时（Chrome 垂直标签栏把
+/// 标签组的标签放在多套一层的容器里，曾实测到组的容器排在组外标签之后、先序与屏幕顺序不一致）读各标签的位置，
+/// 按先上后下、先左后右稳定排序，有标签读不到位置时保持先序。
+fn screen_order<T: Tree>(t: &T, tabs: Vec<(T::Elem, usize)>) -> Result<Vec<T::Elem>, Fail> {
+    if tabs.windows(2).all(|w| w[0].1 == w[1].1) {
+        return Ok(tabs.into_iter().map(|(e, _)| e).collect());
+    }
+    let mut placed = Vec::with_capacity(tabs.len());
+    for (e, _) in &tabs {
+        let Some((x, y)) = t.origin(e)? else {
+            return Ok(tabs.into_iter().map(|(e, _)| e).collect());
+        };
+        placed.push((y, x, e.clone()));
+    }
+    placed.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    Ok(placed.into_iter().map(|(_, _, e)| e).collect())
 }
 
 /// 读取窗口 `window` 的标签。`listing` 为真时是列表读取：子角色不是 `AXStandardWindow` 的窗口不列出；关闭、切换对
@@ -358,6 +379,19 @@ impl Tree for Ax {
                 .and_then(|n| n.as_i64())
                 .map(|n| n != 0),
         })
+    }
+
+    fn origin(&self, e: &SendElem) -> Result<Option<(f64, f64)>, Fail> {
+        let Some(v) = self.copy(&e.0, "AXPosition")? else {
+            return Ok(None);
+        };
+        let Ok(v) = v.downcast::<AXValue>() else {
+            return Ok(None);
+        };
+        let mut p = CGPoint::default();
+        // SAFETY: p 的类型与 CGPoint 对应，指针在调用期间有效。
+        let ok = unsafe { v.value(AXValueType::CGPoint, NonNull::from(&mut p).cast()) };
+        Ok(ok.then_some((p.x, p.y)))
     }
 
     fn actions(&self, e: &SendElem) -> Result<Vec<String>, Fail> {
@@ -794,7 +828,8 @@ mod tests {
 
     use super::*;
 
-    /// 测试树的一个节点：角色、子角色、标题、`AXValue`、自定义动作名与子节点下标；`broken` 时取子元素出错。
+    /// 测试树的一个节点：角色、子角色、标题、`AXValue`、自定义动作名与子节点下标；`broken` 时取子元素出错；
+    /// `at` 为 `AXPosition`。
     #[derive(Default)]
     struct Node {
         role: &'static str,
@@ -804,6 +839,7 @@ mod tests {
         actions: Vec<&'static str>,
         kids: Vec<usize>,
         broken: bool,
+        at: Option<(f64, f64)>,
     }
 
     /// 用下标表示元素的辅助功能树，记下每次取子元素的节点。
@@ -960,6 +996,10 @@ mod tests {
             Ok(self.nodes[*e].value)
         }
 
+        fn origin(&self, e: &usize) -> Result<Option<(f64, f64)>, Fail> {
+            Ok(self.nodes[*e].at)
+        }
+
         fn actions(&self, e: &usize) -> Result<Vec<String>, Fail> {
             Ok(self.nodes[*e]
                 .actions
@@ -1018,6 +1058,39 @@ mod tests {
                 assert!(tabs[1..].iter().all(|t| t.2 == Some(false)));
             }
             other => panic!("应读到标签：{other:?}"),
+        }
+    }
+
+    /// 标签组的标签多套一层、先序排在组外标签之后时，按屏幕位置（先上后下）重排；同一层的标签不读位置。
+    #[test]
+    fn strip_tabs_mixed_levels_in_screen_order() {
+        let (mut f, w) = Fake::window("AXStandardWindow");
+        let strip = f.push(Some(w), "AXTabGroup", "");
+        let loose = f.tabs(strip, 2);
+        let group = f.push(Some(strip), "AXGroup", "");
+        let inner = f.tabs(group, 2);
+        for (t, y) in [
+            (loose[0], 107.0),
+            (inner[0], 175.0),
+            (inner[1], 207.0),
+            (loose[1], 241.0),
+        ] {
+            f.nodes[t].at = Some((34.0, y));
+        }
+        match find_strip(&f, &w, Browser::Chrome) {
+            Ok(Strip::One(tabs)) => assert_eq!(tabs, vec![loose[0], inner[0], inner[1], loose[1]]),
+            other => panic!("应找到一个标签栏：{other:?}"),
+        }
+        let (mut f, w) = Fake::chrome(3);
+        let flat: Vec<usize> = (0..f.nodes.len())
+            .filter(|&k| f.nodes[k].role == "AXRadioButton")
+            .collect();
+        for (k, &t) in flat.iter().enumerate() {
+            f.nodes[t].at = Some((300.0 - 100.0 * k as f64, 52.0));
+        }
+        match find_strip(&f, &w, Browser::Chrome) {
+            Ok(Strip::One(tabs)) => assert_eq!(tabs, flat),
+            other => panic!("应找到一个标签栏：{other:?}"),
         }
     }
 

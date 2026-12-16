@@ -2,8 +2,8 @@
 //!
 //! 每个请求在自己新开的无窗口线程里初始化 MTA、创建 `CUIAutomation8` 并取 `IUIAutomation2`，UIA 元素不跨线程保存。
 //! 从窗口元素起用 ControlViewWalker 深度优先找标签栏（最深 12 层，不进网页文档与标签本身），标签为 `Tab` 容器子树里
-//! 按先序收集的 `TabItem`（垂直标签栏把标签放在容器内的滚动视图里）；同一次遍历顺带收集类名为 `DialogClientView` 的
-//! 确认框。标签的名称、当前状态与 `RuntimeId` 随遍历的缓存请求取回；身份按会话号在 `TABLE` 里以完整 `RuntimeId`
+//! 收集的 `TabItem`（垂直标签栏把标签放在容器内的滚动视图里），按屏幕顺序排（见 `screen_order`）；同一次遍历顺带
+//! 收集类名为 `DialogClientView` 的确认框。标签的名称、当前状态与 `RuntimeId` 随遍历的缓存请求取回；身份按会话号在 `TABLE` 里以完整 `RuntimeId`
 //! 比对发放。关闭、切换在同一线程里先预检读取，核实后直接对这次读到的元素动手。异步版经 `event_loop::post_job` 投递
 //! 结果；`tabs_begin` 与 `*_blocking` 只供测试驱动调用，阻塞版开同样的线程并等待它结束。日志只写窗口号、身份、结果与
 //! 耗时。
@@ -31,11 +31,12 @@ use windows::Win32::System::Variant::{VARIANT, VT_ARRAY, VT_BOOL, VT_I4};
 use windows::Win32::UI::Accessibility::{
     CUIAutomation8, IUIAutomation2, IUIAutomationCacheRequest, IUIAutomationCondition,
     IUIAutomationElement, IUIAutomationInvokePattern, IUIAutomationSelectionItemPattern, TreeScope,
-    TreeScope_Children, TreeScope_Element, UIA_ButtonControlTypeId, UIA_CONTROLTYPE_ID,
-    UIA_ClassNamePropertyId, UIA_ControlTypePropertyId, UIA_DocumentControlTypeId,
-    UIA_E_ELEMENTNOTENABLED, UIA_E_NOTSUPPORTED, UIA_InvokePatternId, UIA_NamePropertyId,
-    UIA_RuntimeIdPropertyId, UIA_SelectionItemIsSelectedPropertyId, UIA_SelectionItemPatternId,
-    UIA_TabControlTypeId, UIA_TabItemControlTypeId,
+    TreeScope_Children, TreeScope_Element, UIA_BoundingRectanglePropertyId,
+    UIA_ButtonControlTypeId, UIA_CONTROLTYPE_ID, UIA_ClassNamePropertyId,
+    UIA_ControlTypePropertyId, UIA_DocumentControlTypeId, UIA_E_ELEMENTNOTENABLED,
+    UIA_E_NOTSUPPORTED, UIA_InvokePatternId, UIA_NamePropertyId, UIA_RuntimeIdPropertyId,
+    UIA_SelectionItemIsSelectedPropertyId, UIA_SelectionItemPatternId, UIA_TabControlTypeId,
+    UIA_TabItemControlTypeId,
 };
 use windows::Win32::UI::WindowsAndMessaging::IsWindow;
 use windows::core::HRESULT;
@@ -93,6 +94,9 @@ trait Tree {
 
     /// 元素的类名。
     fn class_name(&self, e: &Self::Elem) -> Result<String, Fail>;
+
+    /// 元素外框的左上角（x, y）；外框为空（不在屏幕上或读不到）时为 None。
+    fn origin(&self, e: &Self::Elem) -> Result<Option<(f64, f64)>, Fail>;
 }
 
 /// 标签栏容器的查找结果：没有、恰好一个（带其标签元素，按先序）、多于一个。
@@ -119,14 +123,15 @@ struct Found<E> {
 /// # Errors
 /// 任何一步读取失败（含预算用完）时整次失败，不当作“没有容器”。
 fn scan<T: Tree>(t: &T, root: &T::Elem) -> Result<Found<T::Elem>, Fail> {
-    let mut strips: Vec<Vec<T::Elem>> = Vec::new();
+    // 各容器收集到的标签及其层数。
+    let mut strips: Vec<Vec<(T::Elem, usize)>> = Vec::new();
     let mut dialogs = Vec::new();
     // 待访问的元素：层数、所在容器，以及是否为容器里的标签（出栈时收集，保持先序）。
     let mut stack: Vec<(T::Elem, usize, InStrip, bool)> = vec![(root.clone(), 0, None, false)];
     while let Some((e, depth, inside, item)) = stack.pop() {
         if item {
             if let Some((s, _)) = inside {
-                strips[s].push(e);
+                strips[s].push((e, depth));
             }
             continue;
         }
@@ -166,10 +171,28 @@ fn scan<T: Tree>(t: &T, root: &T::Elem) -> Result<Found<T::Elem>, Fail> {
     let mut found = strips.into_iter().filter(|tabs| !tabs.is_empty());
     let strip = match (found.next(), found.next()) {
         (None, _) => Strip::None,
-        (Some(tabs), None) => Strip::One(tabs),
+        (Some(tabs), None) => Strip::One(screen_order(t, tabs)?),
         _ => Strip::Many,
     };
     Ok(Found { strip, dialogs })
+}
+
+/// 把 `scan` 收集的标签排成屏幕上的顺序：标签都在同一层时就是先序；分处不同层时（Chrome 垂直标签栏把标签组的
+/// 标签放在多套一层的容器里，macOS 上曾实测到组的容器排在组外标签之后、先序与屏幕顺序不一致）按外框左上角先上后下、
+/// 先左后右稳定排序，有标签读不到位置时保持先序。
+fn screen_order<T: Tree>(t: &T, tabs: Vec<(T::Elem, usize)>) -> Result<Vec<T::Elem>, Fail> {
+    if tabs.windows(2).all(|w| w[0].1 == w[1].1) {
+        return Ok(tabs.into_iter().map(|(e, _)| e).collect());
+    }
+    let mut placed = Vec::with_capacity(tabs.len());
+    for (e, _) in &tabs {
+        let Some((x, y)) = t.origin(e)? else {
+            return Ok(tabs.into_iter().map(|(e, _)| e).collect());
+        };
+        placed.push((y, x, e.clone()));
+    }
+    placed.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    Ok(placed.into_iter().map(|(_, _, e)| e).collect())
 }
 
 /// 一次确认框检查：现有确认框 `now` 里有不在动作前集合 `before` 中的为新框，没查完为未知。
@@ -260,8 +283,8 @@ enum Raw {
 /// 本线程的 UIA 对象、缓存请求与条件；每次跨进程调用前把两项超时设为 min(到 `deadline` 的剩余时间, 250 ms)。
 struct Uia {
     auto: IUIAutomation2,
-    /// 遍历用：元素与它在控件视图里的直接子元素，各带控件类型、类名，以及读标签用的名称、是否当前、`RuntimeId`
-    /// （展开一个元素只要一次跨进程调用，标签的属性随遍历取回）。
+    /// 遍历用：元素与它在控件视图里的直接子元素，各带控件类型、类名，以及读标签用的名称、是否当前、`RuntimeId`、
+    /// 外框（展开一个元素只要一次跨进程调用，标签的属性随遍历取回）。
     walk: IUIAutomationCacheRequest,
     buttons: IUIAutomationCondition,
     deadline: Cell<Instant>,
@@ -283,6 +306,7 @@ impl Uia {
                 UIA_NamePropertyId,
                 UIA_SelectionItemIsSelectedPropertyId,
                 UIA_RuntimeIdPropertyId,
+                UIA_BoundingRectanglePropertyId,
             ] {
                 walk.AddProperty(id).ok()?;
             }
@@ -467,6 +491,12 @@ impl Tree for Uia {
         unsafe { e.CachedClassName() }
             .map(|s| s.to_string())
             .map_err(|_| Fail::Error)
+    }
+
+    fn origin(&self, e: &IUIAutomationElement) -> Result<Option<(f64, f64)>, Fail> {
+        // SAFETY: 读本进程里的缓存属性。
+        let r = unsafe { e.CachedBoundingRectangle() }.map_err(|_| Fail::Error)?;
+        Ok((r.right > r.left && r.bottom > r.top).then_some((f64::from(r.left), f64::from(r.top))))
     }
 }
 
@@ -855,12 +885,13 @@ mod tests {
 
     use super::*;
 
-    /// 测试用的元素树节点：控件类型、类名、子节点；`broken` 时取子元素失败。
+    /// 测试用的元素树节点：控件类型、类名、子节点；`broken` 时取子元素失败；`at` 为外框左上角。
     struct Node {
         kind: UIA_CONTROLTYPE_ID,
         class: &'static str,
         kids: Vec<usize>,
         broken: bool,
+        at: Option<(f64, f64)>,
     }
 
     /// 用 `Vec` 表示的元素树（0 号为窗口），记下取过子元素的节点。
@@ -877,6 +908,7 @@ mod tests {
                     class: "Chrome_WidgetWin_1",
                     kids: Vec::new(),
                     broken: false,
+                    at: None,
                 }],
                 expanded: RefCell::new(Vec::new()),
             }
@@ -888,6 +920,7 @@ mod tests {
                 class,
                 kids: Vec::new(),
                 broken: false,
+                at: None,
             });
             let id = self.nodes.len() - 1;
             self.nodes[parent].kids.push(id);
@@ -996,6 +1029,10 @@ mod tests {
 
         fn class_name(&self, e: &usize) -> Result<String, Fail> {
             Ok(self.nodes[*e].class.to_owned())
+        }
+
+        fn origin(&self, e: &usize) -> Result<Option<(f64, f64)>, Fail> {
+            Ok(self.nodes[*e].at)
         }
     }
 
@@ -1107,6 +1144,41 @@ mod tests {
         // 固定标签区在其余标签之前（实测结构），其中的标签排在前面。
         let (f, items) = Fake::chrome_vertical(2, 3);
         assert_eq!(items.len(), 5);
+        assert_eq!(strip_of(&f), Some(items));
+    }
+
+    /// 标签组的标签多套一层、先序排在组外标签之后时：层数不一时按屏幕位置（先上后下）重排；都在同一层时不读位置，
+    /// 保持先序。
+    #[test]
+    fn walk_mixed_depth_tabs_in_screen_order() {
+        let (mut f, items) = Fake::chrome_vertical(0, 2);
+        let parent = (0..f.nodes.len())
+            .find(|&k| f.nodes[k].kids.contains(&items[0]))
+            .unwrap();
+        let group = f.push(parent, UIA_PaneControlTypeId, "TabGroupView");
+        let inner = f.vertical_items(group, 2);
+        for (t, y) in [
+            (items[0], 100.0),
+            (inner[0], 170.0),
+            (inner[1], 200.0),
+            (items[1], 240.0),
+        ] {
+            f.nodes[t].at = Some((12.0, y));
+        }
+        assert_eq!(
+            strip_of(&f),
+            Some(vec![items[0], inner[0], inner[1], items[1]])
+        );
+        // 有标签读不到位置：保持先序。
+        f.nodes[inner[1]].at = None;
+        assert_eq!(
+            strip_of(&f),
+            Some(vec![items[0], items[1], inner[0], inner[1]])
+        );
+        let (mut f, items) = Fake::chrome_vertical(0, 3);
+        for (k, &t) in items.iter().enumerate() {
+            f.nodes[t].at = Some((12.0, 300.0 - 100.0 * k as f64));
+        }
         assert_eq!(strip_of(&f), Some(items));
     }
 
