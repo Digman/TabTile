@@ -96,7 +96,8 @@ pub struct OverlayModel {
     pub tabs: Option<TabsView>,
     /// 平台在底部按键提示文字前画上下两个箭头（标签列表与其回退的窗口列表；文案里不含箭头）。
     pub arrows: bool,
-    /// 标签列表有两个及以上窗口时，平台在 `hint` 之后画左右两个箭头再画这段文字（← / → 跳窗口的提示）；其余为 None。
+    /// 标签列表有两个及以上窗口且开着按键提示时的第二段提示（“切换窗口”及其后的 Enter / W / Esc 提示）；其余为 None。
+    /// 平台只在 `arrows` 为真且没有 `prompt` 时，于 `hint` 之后画左右两个箭头再画这段文字，放不下时截短它的末尾。
     pub window_hint: Option<&'static str>,
     /// 面板上沿距显示器上沿的逻辑距离（标签列表首次显示后固定）；None 时平台照旧居中。
     pub top: Option<f64>,

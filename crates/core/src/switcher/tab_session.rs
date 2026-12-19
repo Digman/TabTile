@@ -723,6 +723,50 @@ mod tests {
         assert_eq!(s.selected(), 2);
     }
 
+    /// 选中行在窗口中间时按 ← 直接去上一个窗口（回绕），不先回本窗口首行。
+    #[test]
+    fn left_from_middle_row_goes_to_previous_window() {
+        let mut s = open(
+            vec![strip(W1, &[1, 2, 3], Some(1)), strip(W2, &[4, 5], Some(5))],
+            Some(W1),
+        );
+        assert_eq!(s.selected(), 1);
+        assert_eq!(s.input(key(NavKey::Left, 0)), vec![TabOutput::Redraw]);
+        assert_eq!(s.selected(), 4);
+    }
+
+    /// 多个窗口时，关闭进行中 ← / → 与其他改选一样无效。
+    #[test]
+    fn closing_ignores_left_right() {
+        let mut s = open(
+            vec![strip(W1, &[1, 2, 3], Some(1)), strip(W2, &[4, 5], Some(5))],
+            Some(W1),
+        );
+        close_selected(&mut s);
+        let before = s.selected();
+        assert_eq!(s.input(key(NavKey::Right, 1)), vec![]);
+        assert_eq!(s.input(key(NavKey::Left, 1)), vec![]);
+        assert_eq!(s.selected(), before);
+    }
+
+    /// 标签页有变化、等待重选时，跳窗口算一次改选，清除重选标记。
+    #[test]
+    fn jump_clears_reselect() {
+        let mut s = open(
+            vec![strip(W1, &[1, 2], Some(1)), strip(W2, &[3, 4], Some(3))],
+            Some(W1),
+        );
+        let target = close_selected(&mut s);
+        s.closed(
+            &target,
+            TabClose::Changed(TabRead::Tabs(tabs(&[1, 2], Some(1)))),
+        );
+        assert!(s.needs_reselect());
+        assert_eq!(s.input(key(NavKey::Right, 10)), vec![TabOutput::Redraw]);
+        assert!(!s.needs_reselect());
+        assert_eq!(s.selected(), 2);
+    }
+
     #[test]
     fn hover_needs_mouse_moved_and_click_confirms() {
         let mut s = open(

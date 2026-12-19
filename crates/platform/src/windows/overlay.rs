@@ -63,7 +63,7 @@ use super::thumbs::{Dwm, DwmThumbs};
 use super::{event_loop, hookrt};
 use crate::{Bitmap, Event, OverlayModel, OverlayMouse, PreviewKind, Rect};
 
-/// 面板最小宽度：放得下按键提示一行。
+/// 面板最小宽度：放得下单段按键提示一行（标签列表多窗口时的两段提示在窄面板上截短末尾）。
 const MIN_WIDTH: f32 = 380.0;
 /// 底部按键提示前的上下箭头（逻辑单位）：各宽、高、线宽，两箭头间距，与文字的间距。
 const ARROW_W: f32 = 7.0;
@@ -1079,8 +1079,7 @@ fn draw_title(
 
 /// 面板底部一行（必须在 BeginDraw 与 EndDraw 之间调用，三种样式共用）：Q 的确认提示优先，否则按键提示，
 /// 模型要求时（`arrows`）按键提示前画上下箭头、有 `window_hint` 时提示后再接左右箭头与第二段文字，整组居中；
-/// `y` 为这一行的顶边、`width` 为面板宽（均为物理像素），
-/// `y` 为 None 时不画。
+/// `y` 为这一行的顶边、`width` 为面板宽（均为物理像素），`y` 为 None 时不画。
 fn draw_footer(
     t: &ID2D1DCRenderTarget,
     dwrite: &IDWriteFactory,
@@ -1116,16 +1115,12 @@ fn draw_footer(
             let (gap, seg) = (ARROW_TEXT_GAP * s, HINT_SEGMENT_GAP * s);
             let extra = model.window_hint.map_or(0.0, |_| seg + side_w + gap);
             let room = width - 2.0 * pad - arrows_w - gap - extra;
-            let tw = text_width(dwrite, text, &lf).ceil();
-            let (tw, sw) = match model.window_hint {
-                None => (tw.min(room), 0.0),
-                Some(second) => (
-                    tw,
-                    text_width(dwrite, second, &lf)
-                        .ceil()
-                        .min((room - tw).max(0.0)),
-                ),
-            };
+            let tw = text_width(dwrite, text, &lf).ceil().min(room);
+            let sw = model.window_hint.map_or(0.0, |second| {
+                text_width(dwrite, second, &lf)
+                    .ceil()
+                    .min((room - tw).max(0.0))
+            });
             let x = ((width - (arrows_w + gap + tw + extra + sw)) / 2.0).round();
             let top = y + (line_h - h) / 2.0;
             let m = ARROW_LINE * s / 2.0;

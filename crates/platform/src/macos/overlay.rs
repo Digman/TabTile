@@ -46,7 +46,7 @@ use crate::{Bitmap, Event, OverlayModel, OverlayMouse, PreviewKind, Rect};
 const PANEL_RADIUS: f64 = 28.0;
 /// 液态玻璃与毛玻璃上叠的主题色薄纱的不透明度（在四种桌面背景下实测后取值）。
 const MATERIAL_VEIL: f64 = 0.3;
-/// 面板最小宽度：放得下按键提示一行。
+/// 面板最小宽度：放得下单段按键提示一行（标签列表多窗口时的两段提示在窄面板上截短末尾）。
 const MIN_WIDTH: f64 = 380.0;
 /// 底部按键提示前的上下箭头：各宽、高、线宽，两箭头间距，与文字的间距。
 const ARROW_W: f64 = 7.0;
@@ -561,17 +561,13 @@ fn footer(
             .as_ref()
             .map_or(0.0, |_| HINT_SEGMENT_GAP + side_w + ARROW_TEXT_GAP);
         let room = width - 2.0 * PADDING - arrows_w - ARROW_TEXT_GAP - extra;
-        let tw = line.preferredFrameSize().width.ceil();
-        let (tw, sw) = match &side {
-            None => (tw.min(room), 0.0),
-            Some(l) => (
-                tw,
-                l.preferredFrameSize()
-                    .width
-                    .ceil()
-                    .min((room - tw).max(0.0)),
-            ),
-        };
+        let tw = line.preferredFrameSize().width.ceil().min(room);
+        let sw = side.as_ref().map_or(0.0, |l| {
+            l.preferredFrameSize()
+                .width
+                .ceil()
+                .min((room - tw).max(0.0))
+        });
         let x = (width - (arrows_w + ARROW_TEXT_GAP + tw + extra + sw)) / 2.0;
         let (w, h, d) = (ARROW_W, ARROW_H, ARROW_W + ARROW_GAP);
         let m = ARROW_LINE / 2.0;

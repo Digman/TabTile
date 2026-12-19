@@ -7,7 +7,7 @@ use super::overlay::{GAP, MAX_WIDTH_RATIO, OverlayModel, PADDING, TabLine};
 
 /// 面板最大高度占屏幕高度的比例。
 pub const MAX_HEIGHT_RATIO: f64 = 0.8;
-/// 面板最小宽度：放得下按键提示一行。屏幕 80% 小于它时取屏幕上限。
+/// 面板最小宽度：放得下单段按键提示一行（标签列表多窗口时的两段提示在窄面板上截短末尾）。屏幕 80% 小于它时取屏幕上限。
 pub const MIN_PANEL_W: f64 = 380.0;
 /// 面板顶部标题行的行高、与下方内容的间距（应用图标与缩略图样式；标题统一显示在面板顶部正中）。
 pub const TITLE_H: f64 = 22.0;

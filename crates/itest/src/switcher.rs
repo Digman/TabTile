@@ -582,7 +582,7 @@ pub(crate) fn tabs_overlay_cases(c: &mut Cases) {
         &["count:4", "number:3", "check:3"],
     );
 
-    // tabs-confirm：选中当前标签按 W，底部为确认提示（不画箭头与按键提示）。
+    // tabs-confirm：两个窗口时选中当前标签按 W，底部为确认提示（不画两组箭头与两段按键提示）。
     let mut t = TabSession::open(
         vec![
             strip(701, &named("Budget sheet", 3), Some(0)),
@@ -612,7 +612,7 @@ pub(crate) fn tabs_overlay_cases(c: &mut Cases) {
             "tabs-confirm",
             &m,
             words(&["heading", "prompt", "check:0"]),
-            &["hint", "arrows"],
+            &["hint", "arrows", "window-arrows", "window-hint"],
         );
     }
 
