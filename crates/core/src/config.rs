@@ -13,6 +13,7 @@ use crate::action::Action;
 use crate::custom::{CustomSize, Position, TargetDisplay};
 use crate::drag::{DragSettings, default_drag, mods_text, parse_mods};
 use crate::hover_focus::{DELAYS_MS, HoverFocusSettings, PauseKey};
+use crate::hyper::{Converted, HyperKey, HyperSettings, TapAction};
 use crate::i18n::{self, Lang, Localized};
 use crate::layout::{LayoutSettings, RepeatMode};
 use crate::shortcut::Shortcut;
@@ -62,6 +63,8 @@ pub struct Config {
     pub hover_focus: HoverFocusSettings,
     /// 是否每天自动向 GitHub 检查一次新版本。
     pub update_check: bool,
+    /// Hyper Key。
+    pub hyper: HyperSettings,
 }
 
 impl Default for Config {
@@ -85,6 +88,7 @@ impl Default for Config {
             mouse_drag: default_drag(cfg!(windows)),
             hover_focus: HoverFocusSettings::default(),
             update_check: true,
+            hyper: HyperSettings::default(),
         }
     }
 }
@@ -606,6 +610,7 @@ pub fn parse(json: &str) -> LoadReport {
                 true
             }
         },
+        hyper: parse_hyper(root.get("hyper"), cfg!(windows), &mut w),
     };
     LoadReport {
         config,
@@ -692,6 +697,57 @@ fn parse_hover_focus(v: Option<&Value>, w: &mut Diagnostics) -> HoverFocusSettin
     }
     out.ignored_apps = parse_ignored(m.get("ignored_apps"), "hover_focus.ignored_apps", w);
     out
+}
+
+/// 解析 `hyper` 段：不是对象时整段取默认；键、点按动作不合法（含本平台不提供的键）时该项取默认；
+/// 转换记录中读不了的条目丢弃。每处问题记一条警告。`windows` 为当前平台是否 Windows。
+fn parse_hyper(v: Option<&Value>, windows: bool, w: &mut Diagnostics) -> HyperSettings {
+    let mut out = HyperSettings::default();
+    let Some(v) = v else { return out };
+    let Some(m) = v.as_object() else {
+        w.push(|lang| lang.not_object_default("hyper"));
+        return out;
+    };
+    match m.get("key") {
+        None | Some(Value::Null) => {}
+        Some(k) => match k
+            .as_str()
+            .and_then(HyperKey::parse)
+            .filter(|key| HyperKey::choices(windows).contains(key))
+        {
+            Some(key) => out.key = Some(key),
+            None => w.push(|lang| lang.invalid_fallback("hyper.key", k)),
+        },
+    }
+    if let Some(t) = m.get("tap") {
+        match t.as_str().and_then(TapAction::parse) {
+            Some(tap) => out.tap = tap,
+            None => w.push(|lang| lang.invalid_fallback("hyper.tap", t)),
+        }
+    }
+    match m.get("converted") {
+        None => {}
+        Some(Value::Array(items)) => {
+            for (i, item) in items.iter().enumerate() {
+                match parse_converted(item) {
+                    Some(c) => out.converted.push(c),
+                    None => w.push(|lang| lang.bad_hyper_converted(i + 1)),
+                }
+            }
+        }
+        Some(c) => w.push(|lang| lang.invalid_fallback("hyper.converted", c)),
+    }
+    out
+}
+
+/// 一条转换记录：`target` 为绑定目标的 serde 形式，`before` / `after` 为快捷键字符串；任一项读不了返回 None。
+fn parse_converted(v: &Value) -> Option<Converted> {
+    let shortcut = |key: &str| v.get(key)?.as_str()?.parse::<Shortcut>().ok();
+    Some(Converted {
+        target: serde_json::from_value(v.get("target")?.clone()).ok()?,
+        before: shortcut("before")?,
+        after: shortcut("after")?,
+    })
 }
 
 /// 解析 `layout` 段；不合法的字段取默认值并记警告。
@@ -979,6 +1035,15 @@ pub fn to_value(cfg: &Config) -> Value {
             "ignored_apps": cfg.hover_focus.ignored_apps,
         },
         "update_check": cfg.update_check,
+        "hyper": {
+            "key": cfg.hyper.key.map(HyperKey::name),
+            "tap": cfg.hyper.tap.name(),
+            "converted": cfg.hyper.converted.iter().map(|c| json!({
+                "target": c.target,
+                "before": c.before.to_string(),
+                "after": c.after.to_string(),
+            })).collect::<Vec<_>>(),
+        },
     })
 }
 
@@ -1048,7 +1113,9 @@ pub fn save_atomic(path: &Path, cfg: &Config) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::binding::BindingTarget;
     use crate::hover_focus::{HoverFocusSettings, PauseKey};
+    use crate::hyper::{Converted, HyperKey, HyperSettings, TapAction};
 
     /// 缺少 `hover_focus` 段时取默认值：功能关闭、停下才切换、等 50 毫秒、按 Ctrl 暂停。
     #[test]
@@ -1709,5 +1776,68 @@ mod tests {
             to_value(&cfg),
             serde_json::from_str::<Value>(&to_json_string(&cfg)).unwrap()
         );
+    }
+
+    /// 缺少 hyper 段时为默认值（关闭、点按保留大写锁定、无转换记录），写出时三个字段齐全。
+    #[test]
+    fn hyper_defaults_when_missing() {
+        let r = parse("{}");
+        assert_eq!(r.config.hyper, HyperSettings::default());
+        assert_eq!(r.config.hyper.key, None);
+        assert_eq!(r.config.hyper.tap, TapAction::CapsLock);
+        assert_eq!(
+            to_value(&r.config)["hyper"],
+            serde_json::json!({"key": null, "tap": "caps_lock", "converted": []})
+        );
+    }
+
+    /// hyper 段的三个字段读入后原样写出。
+    #[test]
+    fn hyper_settings_round_trip() {
+        let text = r#"{"hyper":{"key":"caps_lock","tap":"nothing","converted":[
+            {"target":{"action":"left_half"},"before":"ctrl+shift+cmd+left","after":"ctrl+alt+shift+cmd+left"}]}}"#;
+        let r = parse(text);
+        assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+        assert_eq!(r.config.hyper.key, Some(HyperKey::CapsLock));
+        assert_eq!(r.config.hyper.tap, TapAction::Nothing);
+        assert_eq!(
+            r.config.hyper.converted,
+            [Converted {
+                target: BindingTarget::Action(Action::LeftHalf),
+                before: "ctrl+shift+cmd+left".parse().unwrap(),
+                after: "ctrl+alt+shift+cmd+left".parse().unwrap(),
+            }]
+        );
+        assert_eq!(
+            to_value(&r.config)["hyper"],
+            serde_json::from_str::<Value>(text).unwrap()["hyper"]
+        );
+    }
+
+    /// 非法的键（含本平台不支持的键）、点按动作与转换记录各退回默认并各记一条警告。
+    #[test]
+    fn hyper_invalid_values_fall_back() {
+        let mut w = Diagnostics::default();
+        let v = serde_json::json!({"key": "right_cmd", "tap": "esc",
+            "converted": [{"target": {"action": "left_half"}, "before": "bad+", "after": "ctrl+alt+shift+cmd+left"}]});
+        let h = parse_hyper(Some(&v), true, &mut w);
+        assert_eq!(h, HyperSettings::default());
+        assert_eq!(w.zh.len(), 3, "{:?}", w.zh);
+        let mut w = Diagnostics::default();
+        let v = serde_json::json!({"key": "right_cmd"});
+        assert_eq!(
+            parse_hyper(Some(&v), false, &mut w).key,
+            Some(HyperKey::RightCmd)
+        );
+        assert!(w.zh.is_empty());
+        let v = serde_json::json!({"key": "foo"});
+        assert_eq!(parse_hyper(Some(&v), false, &mut w).key, None);
+        assert_eq!(w.zh.len(), 1);
+        let mut w = Diagnostics::default();
+        assert_eq!(
+            parse_hyper(Some(&serde_json::json!(3)), false, &mut w),
+            HyperSettings::default()
+        );
+        assert_eq!(w.zh.len(), 1);
     }
 }

@@ -8,6 +8,7 @@ pub mod custom;
 pub mod drag;
 pub mod geometry;
 pub mod hover_focus;
+pub mod hyper;
 pub mod i18n;
 pub mod layout;
 pub mod repeat;

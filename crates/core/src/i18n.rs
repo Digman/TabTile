@@ -368,6 +368,7 @@ messages! {
     bad_display_shortcut(n: usize, reason: &str) => "display_shortcuts 第 {n} 项：{reason}，视为未绑定", "display_shortcuts item {n}: {reason}. Treated as unbound.";
     bad_custom(n: usize, reason: &str) => "custom_sizes 第 {n} 项{reason}，已丢弃", "custom_sizes entry {n}: {reason}. Entry discarded.";
     custom_key(n: usize, reason: &str) => "custom_sizes 第 {n} 项的快捷键无效：{reason}，不绑定", "Invalid shortcut for custom_sizes entry {n}: {reason}. Left unassigned.";
+    bad_hyper_converted(n: usize) => "hyper.converted 第 {n} 项无效，已丢弃", "hyper.converted entry {n} is invalid. Entry discarded.";
     custom_key_type(n: usize, value: impl std::fmt::Display) => "custom_sizes 第 {n} 项的快捷键不是字符串（{value}），不绑定", "Shortcut for custom_sizes entry {n} is not a string ({value}). Left unassigned.";
     bad_dim(key: &str, value: impl std::fmt::Display) => "的 {key} 不是正数（{value}）", "{key} must be a positive number ({value})";
     bad_field(key: &str, value: impl std::fmt::Display) => "的 {key} 取值无效（{value}）", "invalid {key} ({value})";

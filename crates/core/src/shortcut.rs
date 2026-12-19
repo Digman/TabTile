@@ -14,6 +14,16 @@ pub struct Mods {
     pub cmd: bool,
 }
 
+impl Mods {
+    /// 四个修饰键都按下，即 Hyper Key 发出的组合（✦）。
+    pub const ALL: Mods = Mods {
+        ctrl: true,
+        alt: true,
+        shift: true,
+        cmd: true,
+    };
+}
+
 /// 物理键（按美式键盘的键位命名）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[rustfmt::skip]
@@ -151,26 +161,45 @@ impl fmt::Display for Shortcut {
 }
 
 impl Shortcut {
+    /// 是否恰好按下四个修饰键（Hyper Key 能发出的组合）。
+    pub fn is_hyper(&self) -> bool {
+        self.mods == Mods::ALL
+    }
+
     /// 界面显示文字：macOS 用 ⌃⌥⇧⌘ 符号（如 "⌃⌥←"），Windows 用 "Ctrl+Alt+Left" 形式（cmd 显示为 Win）。
     pub fn label(&self, mac: bool) -> String {
-        let caps = self.keycaps(mac);
+        self.label_as(mac, false)
+    }
+
+    /// 同 `label`；`hyper` 为 Hyper Key 已开启，此时四修饰键快捷键的修饰键部分显示为一个 ✦。
+    pub fn label_as(&self, mac: bool, hyper: bool) -> String {
+        let caps = self.keycaps_as(mac, hyper);
         if mac { caps.concat() } else { caps.join("+") }
     }
 
     /// 按键帽逐个列出：修饰键按 ⌃⌥⇧⌘（Windows 为 Ctrl、Alt、Shift、Win）的顺序在前，主键在最后。
     pub fn keycaps(&self, mac: bool) -> Vec<String> {
+        self.keycaps_as(mac, false)
+    }
+
+    /// 同 `keycaps`；`hyper` 为 Hyper Key 已开启，此时四修饰键快捷键的修饰键合成一个 "✦" 键帽。
+    pub fn keycaps_as(&self, mac: bool, hyper: bool) -> Vec<String> {
         let m = self.mods;
         let names = if mac {
             ["⌃", "⌥", "⇧", "⌘"]
         } else {
             ["Ctrl", "Alt", "Shift", "Win"]
         };
-        let mut caps: Vec<String> = [m.ctrl, m.alt, m.shift, m.cmd]
-            .into_iter()
-            .zip(names)
-            .filter(|&(on, _)| on)
-            .map(|(_, n)| n.to_owned())
-            .collect();
+        let mut caps: Vec<String> = if hyper && self.is_hyper() {
+            vec!["✦".to_owned()]
+        } else {
+            [m.ctrl, m.alt, m.shift, m.cmd]
+                .into_iter()
+                .zip(names)
+                .filter(|&(on, _)| on)
+                .map(|(_, n)| n.to_owned())
+                .collect()
+        };
         caps.push(
             match (mac, self.key) {
                 (true, Key::Left) => "←",
@@ -263,5 +292,20 @@ mod tests {
             assert_eq!(sc(s).keycaps(true).concat(), sc(s).label(true), "{s}");
             assert_eq!(sc(s).keycaps(false).join("+"), sc(s).label(false), "{s}");
         }
+    }
+
+    /// Hyper 开启时四修饰键快捷键显示为 ✦；其余快捷键、或 Hyper 关闭时照旧显示修饰键。
+    #[test]
+    fn hyper_label_mac_and_windows() {
+        let h: Shortcut = "ctrl+alt+shift+cmd+left".parse().unwrap();
+        assert!(h.is_hyper());
+        assert_eq!(h.label_as(true, true), "✦←");
+        assert_eq!(h.label_as(false, true), "✦+Left");
+        assert_eq!(h.keycaps_as(true, true), ["✦", "←"]);
+        assert_eq!(h.label_as(true, false), "⌃⌥⇧⌘←");
+        let n: Shortcut = "ctrl+cmd+left".parse().unwrap();
+        assert!(!n.is_hyper());
+        assert_eq!(n.label_as(true, true), "⌃⌘←");
+        assert_eq!(n.label_as(false, true), "Ctrl+Win+Left");
     }
 }

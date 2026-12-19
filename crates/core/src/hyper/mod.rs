@@ -1,0 +1,141 @@
+//! Hyper Key：把一个不常用的键变成 ⌃⌥⇧⌘（Windows 为 Ctrl+Alt+Shift+Win）的设置与判定。
+
+use crate::binding::BindingTarget;
+use crate::shortcut::Shortcut;
+use crate::switcher::NoIntercept;
+use serde::{Deserialize, Serialize};
+
+/// 可以当 Hyper Key 的键。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HyperKey {
+    CapsLock,
+    RightCmd,
+    RightAlt,
+    RightCtrl,
+}
+
+impl HyperKey {
+    /// 写入配置的文字。
+    pub fn name(self) -> &'static str {
+        match self {
+            HyperKey::CapsLock => "caps_lock",
+            HyperKey::RightCmd => "right_cmd",
+            HyperKey::RightAlt => "right_alt",
+            HyperKey::RightCtrl => "right_ctrl",
+        }
+    }
+
+    /// 由配置文字解析；不认识的文字返回 None（是否适用于本平台由 `choices` 判断）。
+    pub fn parse(s: &str) -> Option<HyperKey> {
+        [
+            HyperKey::CapsLock,
+            HyperKey::RightCmd,
+            HyperKey::RightAlt,
+            HyperKey::RightCtrl,
+        ]
+        .into_iter()
+        .find(|k| k.name() == s)
+    }
+
+    /// 平台上可选的键：Windows 不提供右 ⌘（没有这个键）和右 Alt（很多键盘布局里是 AltGr）。
+    pub fn choices(windows: bool) -> &'static [HyperKey] {
+        if windows {
+            &[HyperKey::CapsLock, HyperKey::RightCtrl]
+        } else {
+            &[
+                HyperKey::CapsLock,
+                HyperKey::RightCmd,
+                HyperKey::RightAlt,
+                HyperKey::RightCtrl,
+            ]
+        }
+    }
+}
+
+/// 单独按下 Hyper Key（期间没按别的键）时做什么。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TapAction {
+    /// 照常切换大写锁定（含输入法用它切换中英文）；只在 Hyper Key 为大写锁定时有意义。
+    CapsLock,
+    Nothing,
+}
+
+impl TapAction {
+    /// 写入配置的文字。
+    pub fn name(self) -> &'static str {
+        match self {
+            TapAction::CapsLock => "caps_lock",
+            TapAction::Nothing => "nothing",
+        }
+    }
+
+    /// 由配置文字解析；不认识的文字返回 None。
+    pub fn parse(s: &str) -> Option<TapAction> {
+        [TapAction::CapsLock, TapAction::Nothing]
+            .into_iter()
+            .find(|t| t.name() == s)
+    }
+}
+
+/// 开启 Hyper Key 时一键转换改动的一个快捷键，关闭时据此换回。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Converted {
+    pub target: BindingTarget,
+    pub before: Shortcut,
+    pub after: Shortcut,
+}
+
+/// 配置里的 `hyper` 段。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HyperSettings {
+    /// 当 Hyper Key 的键；`None` 为关闭。
+    pub key: Option<HyperKey>,
+    pub tap: TapAction,
+    /// 最近一次一键转换的记录；没转换过或已换回时为空。
+    pub converted: Vec<Converted>,
+}
+
+impl Default for HyperSettings {
+    fn default() -> Self {
+        HyperSettings {
+            key: None,
+            tap: TapAction::CapsLock,
+            converted: Vec::new(),
+        }
+    }
+}
+
+/// 设置页显示的 Hyper Key 状态。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HyperStatus {
+    #[default]
+    Off,
+    Active,
+    NoAccessibility,
+    Paused,
+    /// macOS：键位映射被其他软件改掉，重新选择 Hyper Key 即可恢复。
+    MappingLost,
+    /// 拦截层（macOS 事件拦截 / Windows 键盘钩子）没能运行。
+    HookUnavailable,
+}
+
+/// 前台应用匹配到的例外规则为 `rule` 时 Hyper Key 是否让出：“前台时”与“全屏时”都让出（不看是否全屏），
+/// “从不”与无匹配不让出。默认例外应用的规则都是“全屏时”，若照搬，窗口模式的虚拟机里大写锁定会变成中间键。
+pub fn yields(rule: Option<NoIntercept>) -> bool {
+    matches!(rule, Some(NoIntercept::Frontmost | NoIntercept::Fullscreen))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 前台应用匹配到“前台时”或“全屏时”规则就让出，“从不”与无匹配不让出（用户 2026-12-19 决定不看是否全屏）。
+    #[test]
+    fn yields_for_frontmost_and_fullscreen_rules() {
+        assert!(yields(Some(NoIntercept::Frontmost)));
+        assert!(yields(Some(NoIntercept::Fullscreen)));
+        assert!(!yields(Some(NoIntercept::Never)));
+        assert!(!yields(None));
+    }
+}
