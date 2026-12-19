@@ -43,7 +43,7 @@ pub enum TabOutput {
     CloseRefused,
 }
 
-/// 一次标签列表会话。选中项按 (段, 段内序号) 保存，对外换算成全局序号（段头不占号）。
+/// 一次标签列表会话。选中项按 (段, 段内序号) 保存，对外换算成全局序号（段头不占号）；段即浏览器窗口，← / → 在段之间跳。
 #[derive(Debug)]
 pub struct TabSession {
     windows: Vec<TabWindow>,
@@ -165,13 +165,18 @@ impl TabSession {
         }
     }
 
-    /// 关闭进行中以外的按键。Down / Up 不回绕；要求重选时 Enter、W 无效；W 以外的操作键与按住重复的 W 忽略。
+    /// 关闭进行中以外的按键。Down / Up 不回绕；← / → 跳到上一个 / 下一个窗口（两头回绕），只有一个窗口时不动；
+    /// 要求重选时 Enter、W 无效；W 以外的操作键与按住重复的 W 忽略。
     fn key(&mut self, key: NavKey, repeat: bool, now_ms: u64) -> Vec<TabOutput> {
         let len = self.tab_count();
         let g = self.selected();
+        let n = self.windows.len();
         match key {
-            NavKey::Next | NavKey::Right => self.select((g + 1) % len),
-            NavKey::Prev | NavKey::Left => self.select((g + len - 1) % len),
+            NavKey::Next => self.select((g + 1) % len),
+            NavKey::Prev => self.select((g + len - 1) % len),
+            NavKey::Left | NavKey::Right if n < 2 => Vec::new(),
+            NavKey::Right => self.select(self.landing((self.selected.0 + 1) % n)),
+            NavKey::Left => self.select(self.landing((self.selected.0 + n - 1) % n)),
             NavKey::Down => self.select((g + 1).min(len - 1)),
             NavKey::Up => self.select(g.saturating_sub(1)),
             NavKey::Enter if self.reselect => Vec::new(),
@@ -361,6 +366,25 @@ impl TabSession {
     /// 关闭结果显示列表已变化，要先改选（导航、悬停或点击）才能再按 W、Enter 或松开切换。
     pub fn needs_reselect(&self) -> bool {
         self.reselect
+    }
+
+    /// 跳到第 `s` 段时选中的全局序号：该窗口的当前行（窗口项那一行算当前），当前未知时取首行。
+    /// 停在当前标签，确认时即原样切到那个窗口。
+    fn landing(&self, s: usize) -> usize {
+        let w = &self.windows[s];
+        let row = if w.entry {
+            0
+        } else {
+            w.tabs
+                .iter()
+                .position(|t| t.active == Some(true))
+                .unwrap_or(0)
+        };
+        self.windows[..s]
+            .iter()
+            .map(|w| w.tabs.len())
+            .sum::<usize>()
+            + row
     }
 
     /// 全局序号 `g` 对应的 (段, 段内序号)；超出时取最后一行。
@@ -607,7 +631,7 @@ mod tests {
         );
         assert_eq!(s.selected(), 1);
         assert_eq!(s.input(key(NavKey::Next, 0)), vec![TabOutput::Redraw]);
-        s.input(key(NavKey::Right, 0));
+        s.input(key(NavKey::Next, 0));
         assert_eq!(s.selected(), 3);
         s.input(key(NavKey::Next, 0));
         assert_eq!(s.selected(), 0);
@@ -615,7 +639,7 @@ mod tests {
         assert_eq!(s.selected(), 3);
         s.input(Input::Reopen);
         assert_eq!(s.selected(), 0);
-        s.input(key(NavKey::Left, 0));
+        s.input(key(NavKey::Prev, 0));
         assert_eq!(s.selected(), 3);
         assert_eq!(s.input(key(NavKey::Down, 0)), vec![]);
         assert_eq!(s.selected(), 3);
@@ -627,6 +651,76 @@ mod tests {
         assert_eq!(s.selected(), 0);
         s.input(key(NavKey::Down, 0));
         assert_eq!(s.selected(), 1);
+    }
+
+    /// ← / → 跳到上一个 / 下一个窗口的当前标签（当前未知取首行），两头回绕；以选中行所在的段为起点；按住重复同样一次一个窗口。
+    #[test]
+    fn left_right_jump_windows_and_wrap() {
+        let mut s = open(
+            vec![
+                strip(W1, &[1, 2, 3], Some(1)),
+                strip(W2, &[4, 5], Some(5)),
+                strip(W3, &[6, 7], None),
+            ],
+            Some(W1),
+        );
+        assert_eq!(s.selected(), 1);
+        assert_eq!(s.input(key(NavKey::Right, 0)), vec![TabOutput::Redraw]);
+        assert_eq!(s.selected(), 4);
+        let repeat = Input::Key {
+            key: NavKey::Right,
+            repeat: true,
+            now_ms: 0,
+        };
+        s.input(repeat);
+        assert_eq!(s.selected(), 5);
+        s.input(key(NavKey::Right, 0));
+        assert_eq!(s.selected(), 0);
+        s.input(key(NavKey::Left, 0));
+        assert_eq!(s.selected(), 5);
+        s.input(key(NavKey::Up, 0));
+        s.input(key(NavKey::Up, 0));
+        assert_eq!(s.selected(), 3);
+        s.input(key(NavKey::Left, 0));
+        assert_eq!(s.selected(), 0);
+    }
+
+    /// 跳到窗口项那一段停在它唯一的一行，Enter 切窗口；当前未知的窗口停在首行。
+    #[test]
+    fn jump_lands_on_entry_and_unknown_active() {
+        let mut s = open(vec![entry(W1, 9), strip(W2, &[3, 4], None)], None);
+        assert_eq!(s.selected(), 0);
+        s.input(key(NavKey::Right, 0));
+        assert_eq!(s.selected(), 1);
+        s.input(key(NavKey::Right, 0));
+        assert_eq!(s.selected(), 0);
+        assert_eq!(s.input(key(NavKey::Enter, 0)), vec![TabOutput::Window(W1)]);
+    }
+
+    /// 只有一个窗口时 ← / → 不改选、不重画。
+    #[test]
+    fn single_window_left_right_do_nothing() {
+        let mut s = open(vec![strip(W1, &[1, 2, 3], Some(1))], Some(W1));
+        let before = s.selected();
+        assert_eq!(s.input(key(NavKey::Right, 0)), vec![]);
+        assert_eq!(s.input(key(NavKey::Left, 0)), vec![]);
+        assert_eq!(s.selected(), before);
+    }
+
+    /// 等待第二次 W 时跳窗口与其他改选一样撤销确认。
+    #[test]
+    fn jump_clears_confirm() {
+        let mut s = open(
+            vec![strip(W1, &[1, 2], Some(1)), strip(W2, &[3, 4], Some(3))],
+            Some(W1),
+        );
+        s.input(key(NavKey::Up, 0));
+        assert_eq!(s.selected(), 0);
+        s.input(w(0));
+        assert!(s.confirm().is_some());
+        assert_eq!(s.input(key(NavKey::Right, 0)), vec![TabOutput::Redraw]);
+        assert_eq!(s.confirm(), None);
+        assert_eq!(s.selected(), 2);
     }
 
     #[test]
