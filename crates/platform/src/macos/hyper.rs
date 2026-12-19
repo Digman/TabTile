@@ -1,0 +1,497 @@
+//! macOS 的 Hyper Key：用 `hidutil` 把选定的键映射成 F18（Carbon 键码 79），再用常开的会话级事件拦截把 F18 当作
+//! Hyper：命中 TabTile 的 ✦ 快捷键时投递 `Event::Hotkey`，其余按键加上 ⌃⌥⇧⌘ 交给前台应用。
+//!
+//! 映射是整个系统的设置，TabTile 退出后仍会保留：写入前先把恢复记录写到 `hyper.json`，撤掉后再删；
+//! 异常退出留下的记录由下次启动的 `recover` 处理，别的软件对同一个键原有的映射随之恢复。
+//! 例外应用在前台时让出：撤掉映射、停用拦截，离开后恢复。
+
+use std::cell::{Cell, RefCell};
+use std::ffi::{c_char, c_void};
+use std::path::PathBuf;
+use std::process::Command;
+use std::ptr::NonNull;
+
+use objc2_core_foundation::{
+    CFMachPort, CFRetained, CFRunLoop, CFRunLoopSource, kCFRunLoopCommonModes,
+};
+use objc2_core_graphics::{
+    CGEvent, CGEventField, CGEventFlags, CGEventTapLocation, CGEventTapOptions,
+    CGEventTapPlacement, CGEventTapProxy, CGEventType,
+};
+use tabtile_core::hyper::{HyperInput, HyperOutput, HyperRules, HyperState, yields};
+
+use super::hidmap::{self, Mapping, Record};
+use super::{event_loop, keymap, mainq, record, session};
+use crate::{Event, HyperKey, HyperPolicy, HyperStatus};
+
+/// F18 的 HID 用法值与 Carbon 键码：选定的键一律映射成它。
+const F18_USAGE: u64 = 0x7_0000_006D;
+pub(crate) const F18_CODE: u32 = 79;
+
+/// 选定键的 HID 用法值。
+fn usage(key: HyperKey) -> u64 {
+    match key {
+        HyperKey::CapsLock => 0x7_0000_0039,
+        HyperKey::RightCmd => 0x7_0000_00E7,
+        HyperKey::RightAlt => 0x7_0000_00E6,
+        HyperKey::RightCtrl => 0x7_0000_00E4,
+    }
+}
+
+/// 自己要写入的映射条目。
+fn ours(key: HyperKey) -> Mapping {
+    Mapping {
+        src: usage(key),
+        dst: F18_USAGE,
+    }
+}
+
+/// 开启中的 Hyper Key。
+struct Hyper {
+    key: HyperKey,
+    rules: HyperRules,
+    state: HyperState,
+    /// 常开的事件拦截；创建失败时为 `None`（此时不写映射）。
+    tap: Option<(CFRetained<CFMachPort>, CFRetained<CFRunLoopSource>)>,
+    /// 例外应用在前台而让出中（映射已撤掉、拦截已停用）。
+    yielded: bool,
+}
+
+thread_local! {
+    static HYPER: RefCell<Option<Hyper>> = const { RefCell::new(None) };
+    /// IOHIDSystem 的连接（切换大写锁定用），打开一次复用；0 为还没打开或打开失败。
+    static HID_CONN: Cell<u32> = const { Cell::new(0) };
+}
+
+/// 恢复记录的路径。
+fn record_path() -> PathBuf {
+    super::config_dir().join("hyper.json")
+}
+
+/// 读取恢复记录；不存在或格式不对时为 `None`。
+fn read_record() -> Option<Record> {
+    std::fs::read_to_string(record_path())
+        .ok()
+        .and_then(|t| hidmap::parse_record(&t))
+}
+
+/// 原子写入恢复记录（先写临时文件再改名），返回是否成功。
+fn write_record(r: Record) -> bool {
+    let path = record_path();
+    let tmp = path.with_extension("json.tmp");
+    let written = path
+        .parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| std::fs::write(&tmp, hidmap::record_json(r)))
+        .and_then(|()| std::fs::rename(&tmp, &path));
+    if let Err(e) = &written {
+        log::error!("hyper: 写入 {} 失败：{e}", path.display());
+    }
+    written.is_ok()
+}
+
+/// 删除恢复记录（不存在也算成功）。
+fn remove_record() {
+    let path = record_path();
+    if let Err(e) = std::fs::remove_file(&path)
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        log::error!("hyper: 删除 {} 失败：{e}", path.display());
+    }
+}
+
+/// 读取当前的系统映射表；`hidutil` 运行失败时为 `None`。
+fn read_mappings() -> Option<Vec<Mapping>> {
+    match Command::new("/usr/bin/hidutil")
+        .args(["property", "--get", "UserKeyMapping"])
+        .output()
+    {
+        Ok(out) if out.status.success() => {
+            Some(hidmap::parse(&String::from_utf8_lossy(&out.stdout)))
+        }
+        Ok(out) => {
+            log::error!("hyper: 读取键位映射失败：{}", out.status);
+            None
+        }
+        Err(e) => {
+            log::error!("hyper: 运行 hidutil 失败：{e}");
+            None
+        }
+    }
+}
+
+/// 整表写入系统映射表，返回是否成功。
+fn write_mappings(list: &[Mapping]) -> bool {
+    match Command::new("/usr/bin/hidutil")
+        .args(["property", "--set", &hidmap::set_arg(list)])
+        .output()
+    {
+        Ok(out) if out.status.success() => true,
+        Ok(out) => {
+            log::error!("hyper: 写入键位映射失败：{}", out.status);
+            false
+        }
+        Err(e) => {
+            log::error!("hyper: 运行 hidutil 失败：{e}");
+            false
+        }
+    }
+}
+
+/// 写入自己的映射：先写恢复记录（含被顶掉的别的映射），再整表写入。返回是否成功。
+fn map(key: HyperKey) -> bool {
+    let Some(existing) = read_mappings() else {
+        return false;
+    };
+    let (list, displaced) = hidmap::merged(&existing, ours(key));
+    if !write_record(Record {
+        ours: ours(key),
+        displaced,
+    }) {
+        return false;
+    }
+    if !write_mappings(&list) {
+        remove_record();
+        return false;
+    }
+    log::info!("hyper: 已把 {} 映射为 F18", key.name());
+    true
+}
+
+/// 按记录撤掉映射条目并补回被顶掉的映射；写回成功（或本就不需要改）才删记录，否则留给下次启动的 `recover`。
+fn restore(r: Record) {
+    let Some(existing) = read_mappings() else {
+        return;
+    };
+    let list = hidmap::restored(&existing, r.ours, r.displaced);
+    if list == existing || write_mappings(&list) {
+        remove_record();
+    }
+}
+
+/// 撤掉自己对 `key` 的映射：有记录按记录恢复，没有记录时只删自己的条目。
+fn unmap(key: HyperKey) {
+    let r = read_record()
+        .filter(|r| r.ours == ours(key))
+        .unwrap_or(Record {
+            ours: ours(key),
+            displaced: None,
+        });
+    restore(r);
+    log::info!("hyper: 已撤掉 {} 的映射", key.name());
+}
+
+/// 启动时（`Event::Started` 之前）处理上次异常退出留下的记录：撤掉旧映射、补回被顶掉的映射。
+pub(crate) fn recover() {
+    if let Some(r) = read_record() {
+        log::info!("hyper: 发现上次留下的映射记录，恢复");
+        restore(r);
+    }
+}
+
+/// 设置策略；`None` 为关闭（撤映射、拆拦截），返回 true。`Some` 时返回拦截是否在运行（创建失败为 false，
+/// 此时不写映射，调用方把 ✦ 快捷键照常注册）。拦截只在不存在时创建，让出 / 恢复只开关，保证录制拦截始终排在它前面。
+pub(crate) fn set_policy(policy: Option<HyperPolicy>) -> bool {
+    let prev = HYPER.with_borrow_mut(Option::take);
+    let Some(policy) = policy else {
+        if let Some(h) = prev {
+            if !h.yielded && h.tap.is_some() {
+                unmap(h.key);
+            }
+            if let Some((tap, source)) = h.tap {
+                remove_tap(&tap, &source);
+            }
+        }
+        return true;
+    };
+    let rules = HyperRules {
+        hotkeys: policy.hotkeys,
+        tap_caps_lock: policy.tap_caps_lock,
+    };
+    let (front, rule) = session::front_rule();
+    let yielded = yields(rule);
+    let (tap, old_mapped, state) = match prev {
+        Some(h) => {
+            let mapped = (!h.yielded && h.tap.is_some()).then_some(h.key);
+            // 换键或让出状态变化时按住状态作废。
+            let state = if h.key == policy.key && h.yielded == yielded {
+                h.state
+            } else {
+                HyperState::default()
+            };
+            (h.tap, mapped, state)
+        }
+        None => (None, None, HyperState::default()),
+    };
+    let tap = tap.or_else(create_tap);
+    let new_mapped = (tap.is_some() && !yielded).then_some(policy.key);
+    if old_mapped != new_mapped {
+        if let Some(k) = old_mapped {
+            unmap(k);
+        }
+        if let Some(k) = new_mapped {
+            map(k);
+        }
+    }
+    if let Some((t, _)) = &tap {
+        CGEvent::tap_enable(t, !yielded);
+        if yielded {
+            log::info!("hyper: 例外应用 {front} 在前台，让出");
+        }
+    }
+    let running = tap.is_some();
+    HYPER.with_borrow_mut(|h| {
+        *h = Some(Hyper {
+            key: policy.key,
+            rules,
+            state,
+            tap,
+            yielded,
+        })
+    });
+    running
+}
+
+/// 退出前撤掉映射、拆掉拦截。
+pub(crate) fn release() {
+    set_policy(None);
+}
+
+/// 前台应用变化（或例外表更新）时重新判定让出：例外应用在前台（不论是否全屏，规则为“从不”的除外）就撤映射、
+/// 停用拦截；离开后写回映射、启用拦截。
+pub(crate) fn reevaluate() {
+    let Some((key, yielded, tap)) = HYPER.with_borrow(|h| {
+        h.as_ref()
+            .map(|h| (h.key, h.yielded, h.tap.as_ref().map(|(t, _)| t.clone())))
+    }) else {
+        return;
+    };
+    let Some(tap) = tap else {
+        return;
+    };
+    let (front, rule) = session::front_rule();
+    let should = yields(rule);
+    if should == yielded {
+        return;
+    }
+    if should {
+        CGEvent::tap_enable(&tap, false);
+        unmap(key);
+        log::info!("hyper: 例外应用 {front} 在前台，让出");
+    } else {
+        map(key);
+        CGEvent::tap_enable(&tap, true);
+        log::info!("hyper: 离开例外应用，恢复");
+    }
+    HYPER.with_borrow_mut(|h| {
+        if let Some(h) = h.as_mut() {
+            h.yielded = should;
+            h.state = HyperState::default();
+        }
+    });
+}
+
+/// 是否正按住 Hyper Key（录制据此把组合录成 ✦）。
+pub(crate) fn held() -> bool {
+    HYPER.with_borrow(|h| h.as_ref().is_some_and(|h| h.state.held()))
+}
+
+/// 录制吞掉了按住 Hyper 期间的按键：松开时不算点按。
+pub(crate) fn mark_used() {
+    HYPER.with_borrow_mut(|h| {
+        if let Some(h) = h.as_mut() {
+            h.state.mark_used();
+        }
+    });
+}
+
+/// 运行状态：未开启为 `Off`；拦截没能创建为 `HookUnavailable`；让出中为 `Active`；
+/// 否则看映射表里自己的条目还在不在（被别的软件改掉为 `MappingLost`，不自动抢回）。
+pub(crate) fn health() -> HyperStatus {
+    let Some((key, yielded, tap)) =
+        HYPER.with_borrow(|h| h.as_ref().map(|h| (h.key, h.yielded, h.tap.is_some())))
+    else {
+        return HyperStatus::Off;
+    };
+    if !tap {
+        return HyperStatus::HookUnavailable;
+    }
+    if yielded {
+        return HyperStatus::Active;
+    }
+    match read_mappings() {
+        Some(list) if list.contains(&ours(key)) => HyperStatus::Active,
+        _ => HyperStatus::MappingLost,
+    }
+}
+
+/// 创建常开的会话级拦截（按下、抬起、修饰键变化）并加入主线程运行循环；失败时为 `None`。
+fn create_tap() -> Option<(CFRetained<CFMachPort>, CFRetained<CFRunLoopSource>)> {
+    let mask = (1u64 << CGEventType::KeyDown.0)
+        | (1 << CGEventType::KeyUp.0)
+        | (1 << CGEventType::FlagsChanged.0);
+    // SAFETY: 回调为静态函数，不使用 user_info。
+    let tap = unsafe {
+        CGEvent::tap_create(
+            CGEventTapLocation::SessionEventTap,
+            CGEventTapPlacement::HeadInsertEventTap,
+            CGEventTapOptions::Default,
+            mask,
+            Some(on_tap),
+            std::ptr::null_mut(),
+        )
+    };
+    let Some(tap) = tap else {
+        log::error!("hyper: 建不了事件拦截（缺辅助功能权限？）");
+        return None;
+    };
+    let source = CFMachPort::new_run_loop_source(None, Some(&tap), 0)?;
+    let main = CFRunLoop::main()?;
+    // SAFETY: kCFRunLoopCommonModes 是系统常量。
+    main.add_source(Some(&source), unsafe { kCFRunLoopCommonModes });
+    Some((tap, source))
+}
+
+/// 拆掉拦截。
+fn remove_tap(tap: &CFMachPort, source: &CFRunLoopSource) {
+    CGEvent::tap_enable(tap, false);
+    tap.invalidate();
+    if let Some(main) = CFRunLoop::main() {
+        // SAFETY: 同上。
+        main.remove_source(Some(source), unsafe { kCFRunLoopCommonModes });
+    }
+}
+
+/// 拦截回调（主线程）：F18 为 Hyper 的按下 / 松开；其余按键交给状态机决定放行、吞掉、触发或加修饰键转发。
+unsafe extern "C-unwind" fn on_tap(
+    _proxy: CGEventTapProxy,
+    kind: CGEventType,
+    event: NonNull<CGEvent>,
+    _user: *mut c_void,
+) -> *mut CGEvent {
+    let pass = event.as_ptr();
+    if kind == CGEventType::TapDisabledByTimeout || kind == CGEventType::TapDisabledByUserInput {
+        let tap = HYPER.with_borrow(|h| {
+            h.as_ref()
+                .filter(|h| !h.yielded)
+                .and_then(|h| h.tap.as_ref().map(|(t, _)| t.clone()))
+        });
+        if let Some(tap) = tap {
+            CGEvent::tap_enable(&tap, true);
+            log::warn!("hyper: 拦截被系统停用（{kind:?}），已重新启用");
+        }
+        return pass;
+    }
+    if kind != CGEventType::KeyDown && kind != CGEventType::KeyUp {
+        return pass;
+    }
+    // SAFETY: event 在回调期间有效。
+    let e = unsafe { event.as_ref() };
+    let code = CGEvent::integer_value_field(Some(e), CGEventField::KeyboardEventKeycode) as u32;
+    let down = kind == CGEventType::KeyDown;
+    let input = if code == F18_CODE {
+        if down {
+            HyperInput::HyperDown
+        } else {
+            HyperInput::HyperUp
+        }
+    } else {
+        HyperInput::Key {
+            code: code as u16,
+            key: keymap::key_for_carbon(code),
+            down,
+            repeat: CGEvent::integer_value_field(Some(e), CGEventField::KeyboardEventAutorepeat)
+                != 0,
+        }
+    };
+    let out = HYPER.with_borrow_mut(|h| h.as_mut().map(|h| h.state.step(input, &h.rules)));
+    match out {
+        None | Some(HyperOutput::Pass) => pass,
+        Some(HyperOutput::Swallow) => std::ptr::null_mut(),
+        Some(HyperOutput::Hotkey(id)) if !record::active() => {
+            mainq::run(move || {
+                // 与 Carbon 热键相同：触发快捷键时放弃鼠标拖动的这次按住。
+                super::drag::abandon();
+                event_loop::dispatch(Event::Hotkey(id));
+            });
+            std::ptr::null_mut()
+        }
+        Some(HyperOutput::Hotkey(_) | HyperOutput::Forward { .. }) => {
+            let all = CGEventFlags::MaskControl
+                | CGEventFlags::MaskAlternate
+                | CGEventFlags::MaskShift
+                | CGEventFlags::MaskCommand;
+            CGEvent::set_flags(Some(e), CGEvent::flags(Some(e)) | all);
+            pass
+        }
+        Some(HyperOutput::Released { tap, .. }) => {
+            if tap {
+                toggle_caps_lock();
+            }
+            std::ptr::null_mut()
+        }
+    }
+}
+
+const K_IO_HID_PARAM_CONNECT_TYPE: u32 = 1;
+const K_IO_HID_CAPS_LOCK_STATE: i32 = 1;
+
+#[link(name = "IOKit", kind = "framework")]
+unsafe extern "C" {
+    fn IOServiceMatching(name: *const c_char) -> *mut c_void;
+    fn IOServiceGetMatchingService(main_port: u32, matching: *mut c_void) -> u32;
+    fn IOServiceOpen(service: u32, owning_task: u32, kind: u32, connect: *mut u32) -> i32;
+    fn IOObjectRelease(object: u32) -> i32;
+    fn IOHIDGetModifierLockState(handle: u32, selector: i32, state: *mut bool) -> i32;
+    fn IOHIDSetModifierLockState(handle: u32, selector: i32, state: bool) -> i32;
+}
+
+unsafe extern "C" {
+    static mach_task_self_: u32;
+}
+
+/// IOHIDSystem 的连接，第一次用时打开；打开失败为 0（下次再试）。
+fn hid_conn() -> u32 {
+    if HID_CONN.get() == 0 {
+        // SAFETY: 参数均为系统常量或本函数内的局部变量；IOServiceGetMatchingService 接管 matching 的引用。
+        let conn = unsafe {
+            let service =
+                IOServiceGetMatchingService(0, IOServiceMatching(c"IOHIDSystem".as_ptr()));
+            if service == 0 {
+                0
+            } else {
+                let mut conn = 0;
+                let kr = IOServiceOpen(
+                    service,
+                    mach_task_self_,
+                    K_IO_HID_PARAM_CONNECT_TYPE,
+                    &mut conn,
+                );
+                IOObjectRelease(service);
+                if kr != 0 {
+                    log::error!("hyper: 打开 IOHIDSystem 失败：{kr}");
+                }
+                if kr == 0 { conn } else { 0 }
+            }
+        };
+        HID_CONN.set(conn);
+    }
+    HID_CONN.get()
+}
+
+/// 切换一次大写锁定（单独点按 Hyper Key 时还原它原来的作用，输入法用它切换中英文也随之生效）。
+fn toggle_caps_lock() {
+    let conn = hid_conn();
+    if conn == 0 {
+        return;
+    }
+    let mut on = false;
+    // SAFETY: conn 为已打开的 IOHIDSystem 连接，on 为局部变量。
+    let kr = unsafe {
+        IOHIDGetModifierLockState(conn, K_IO_HID_CAPS_LOCK_STATE, &mut on);
+        IOHIDSetModifierLockState(conn, K_IO_HID_CAPS_LOCK_STATE, !on)
+    };
+    if kr != 0 {
+        log::error!("hyper: 切换大写锁定失败：{kr}");
+    }
+}

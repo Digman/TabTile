@@ -5,8 +5,10 @@ mod ax;
 mod cmdtab;
 mod drag;
 mod event_loop;
+mod hidmap;
 mod hotkey;
 mod hover;
+mod hyper;
 mod icons;
 mod keymap;
 mod login;
@@ -82,7 +84,7 @@ pub fn init_process() {}
 
 /// Hyper Key 拦截层的运行状态：`Off`（未在运行）、`Active`、`MappingLost` 或 `HookUnavailable`。
 pub fn hyper_health() -> crate::HyperStatus {
-    crate::HyperStatus::Off
+    hyper::health()
 }
 
 /// 按系统偏好顺序返回当前用户的界面语言标签；没有首选语言时返回空列表。

@@ -14,7 +14,7 @@ use objc2_core_graphics::{
 };
 use tabtile_core::shortcut::{Key, Mods, Shortcut};
 
-use super::{event_loop, keymap, session};
+use super::{event_loop, hyper, keymap, session};
 use crate::{Event, PlatformError};
 
 /// 进行中的录制。
@@ -90,6 +90,7 @@ pub(crate) fn end() {
 }
 
 /// 拦截回调（主线程）：按下的非修饰键结束录制并吞掉；映射不了的键吞掉继续等；修饰键变化放行。
+/// Hyper Key（映射后的 F18）放行给 Hyper 拦截记下按住状态；按住它时录到的组合为 ✦（四个修饰键）。
 unsafe extern "C-unwind" fn on_tap(
     _proxy: CGEventTapProxy,
     kind: CGEventType,
@@ -111,10 +112,21 @@ unsafe extern "C-unwind" fn on_tap(
     // SAFETY: event 在回调期间有效。
     let e = unsafe { event.as_ref() };
     let code = CGEvent::integer_value_field(Some(e), CGEventField::KeyboardEventKeycode) as u32;
+    if code == hyper::F18_CODE {
+        return pass;
+    }
+    let hyper = hyper::held();
+    if hyper {
+        hyper::mark_used();
+    }
     let Some(key) = keymap::key_for_carbon(code) else {
         return std::ptr::null_mut();
     };
-    let mods = session::mods_of(CGEvent::flags(Some(e)));
+    let mods = if hyper {
+        Mods::ALL
+    } else {
+        session::mods_of(CGEvent::flags(Some(e)))
+    };
     let shortcut =
         (key != Key::Escape || mods != Mods::default()).then_some(Shortcut { mods, key });
     let token = RECORDING.with_borrow(|r| r.as_ref().map(|r| r.token));
@@ -126,7 +138,7 @@ unsafe extern "C-unwind" fn on_tap(
                 event_loop::dispatch(Event::Recorded {
                     token,
                     shortcut,
-                    hyper: false,
+                    hyper,
                 });
             }
         });

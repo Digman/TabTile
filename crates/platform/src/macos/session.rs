@@ -289,6 +289,24 @@ pub(crate) fn set_policy(policy: &SwitcherPolicy) {
         KEYS.with_borrow_mut(|k| k.blocked = false);
     }
     reevaluate();
+    super::hyper::reevaluate();
+}
+
+/// 前台应用的 bundle id，及其在当前例外表中匹配到的“不拦截”规则（没有匹配为 `None`）。
+pub(crate) fn front_rule() -> (String, Option<NoIntercept>) {
+    let front = NSWorkspace::sharedWorkspace()
+        .frontmostApplication()
+        .and_then(|a| a.bundleIdentifier())
+        .map(|b| b.to_string())
+        .unwrap_or_default();
+    let rule = KEYS.with_borrow(|k| {
+        k.policy
+            .exceptions
+            .iter()
+            .find(|e| tabtile_core::switcher::app_matches(&front, &e.app))
+            .map(|e| e.no_intercept)
+    });
+    (front, rule)
 }
 
 /// 前台应用、焦点窗口或 Space 变化时重新判定例外：命中时注销切换器热键，不再命中时注册回来。系统 ⌘Tab 保持关闭。
@@ -304,15 +322,8 @@ pub(crate) fn reevaluate() {
     if !enabled || !has_specs {
         return;
     }
-    let front = NSWorkspace::sharedWorkspace()
-        .frontmostApplication()
-        .and_then(|a| a.bundleIdentifier())
-        .map(|b| b.to_string())
-        .unwrap_or_default();
-    let needs_fullscreen = exceptions
-        .iter()
-        .find(|e| tabtile_core::switcher::app_matches(&front, &e.app))
-        .is_some_and(|e| e.no_intercept == NoIntercept::Fullscreen);
+    let (front, rule) = front_rule();
+    let needs_fullscreen = rule == Some(NoIntercept::Fullscreen);
     let fullscreen = needs_fullscreen
         && super::focused_window().is_some_and(|w| ax::bool_attr(&w.element, "AXFullScreen"));
     let block = exception_blocks(&exceptions, &front, fullscreen);

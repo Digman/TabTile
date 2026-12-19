@@ -100,6 +100,7 @@ define_class!(
             // 旧焦点可能在离开的桌面上：按当前实际焦点重新记录（应用激活通知可能早于 Space 变化通知到达）。
             windows::set_last_focus(focused_key().map(|k| k as u32));
             session::reevaluate();
+            super::hyper::reevaluate();
             tracking::note_change();
         }
 
@@ -373,7 +374,7 @@ impl Control {
                 p.hotkeys.len()
             ))
         );
-        policy.is_none()
+        super::hyper::set_policy(policy)
     }
 
     pub fn set_switcher_policy(&mut self, policy: &SwitcherPolicy) {
@@ -486,6 +487,7 @@ fn on_front_app(app: &NSRunningApplication) {
     let key = focused_key();
     windows::set_last_focus(key.map(|k| k as u32));
     session::reevaluate();
+    super::hyper::reevaluate();
     dispatch(Event::FocusChanged(key));
 }
 
@@ -506,6 +508,7 @@ unsafe extern "C-unwind" fn on_focus_changed(
     let key = private::window_id(unsafe { element.as_ref() }).map(u64::from);
     windows::set_last_focus(key.map(|k| k as u32));
     session::reevaluate();
+    super::hyper::reevaluate();
     super::hover::on_focus_changed(None, key.map(|k| k as u32));
     dispatch(Event::FocusChanged(key));
 }
@@ -536,6 +539,7 @@ fn retry_observe(pid: i32, left: u32) {
         if key.is_some() {
             windows::set_last_focus(key.map(|k| k as u32));
             session::reevaluate();
+            super::hyper::reevaluate();
             dispatch(Event::FocusChanged(key));
         }
     });
@@ -680,6 +684,7 @@ pub fn run(handler: Box<dyn Handler>) {
     }
     windows::refresh_regular_apps();
     overlay::prewarm();
+    super::hyper::recover();
     dispatch(Event::Started);
     if !CONTROL.with_borrow(|c| c.as_ref().is_some_and(|c| c.quit)) {
         app.run();
@@ -694,6 +699,7 @@ pub fn run(handler: Box<dyn Handler>) {
         *c = None;
     });
     session::release_all();
+    super::hyper::release();
     // SAFETY: 移除本函数添加的观察者。
     unsafe {
         workspace.notificationCenter().removeObserver(&target);
