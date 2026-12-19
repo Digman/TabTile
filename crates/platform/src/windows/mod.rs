@@ -12,6 +12,7 @@ mod fullscreen;
 mod hook;
 mod hookrt;
 mod hover;
+mod hyper;
 mod icons;
 mod keymap;
 mod login;
@@ -520,12 +521,12 @@ pub fn window_style(w: &Window) -> u32 {
     unsafe { GetWindowLongW(w.0, GWL_STYLE) as u32 }
 }
 
-/// 让主线程处理一次 `Event::IpcWake`（任意线程可调用）。主窗口建立前调用会丢失，调用方在 `Started` 时补取队列。
-/// Hyper Key 拦截层的运行状态：`Off`（未在运行）、`Active`、`MappingLost` 或 `HookUnavailable`。
+/// Hyper Key 拦截层的运行状态：`Off`（未在运行）、`Active` 或 `HookUnavailable`。
 pub fn hyper_health() -> crate::HyperStatus {
-    crate::HyperStatus::Off
+    hyper::health()
 }
 
+/// 让主线程处理一次 `Event::IpcWake`（任意线程可调用）。主窗口建立前调用会丢失，调用方在 `Started` 时补取队列。
 pub fn wake_ipc() {
     let _ = event_loop::post_job(|| event_loop::dispatch(crate::Event::IpcWake));
 }

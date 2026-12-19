@@ -1,0 +1,351 @@
+//! Windows 的 Hyper Key：在低级键盘钩子里把选定的键（大写锁定或右 Ctrl）当作 Hyper。按住时命中 TabTile 的 ✦ 快捷键就吞掉并投递；
+//! 其余按键吞掉后补按 LCtrl、LAlt、LShift、LWin 再注入原键，交给前台应用；松开时放开补按的修饰键，单独点按时按设置补发一次大写锁定。
+//! 注入的事件带 `HYPER_MARK`，钩子见到直接放行。例外应用在前台时（规则为“从不”的除外）这次按住原样放行。
+//!
+//! 策略由主线程写入、钩子线程读取，放在同一把锁里；注入（`SendInput`）一律在锁外进行。
+
+use std::sync::{Mutex, MutexGuard};
+
+use tabtile_core::hyper::{HyperInput, HyperOutput, HyperRules, HyperState, yields};
+use tabtile_core::shortcut::Key;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
+    KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY,
+};
+
+use super::hook::{KeyEvent, VK_NOOP, key_for};
+use super::{event_loop, hookrt};
+use crate::{Event, HyperKey, HyperPolicy, HyperStatus};
+
+/// 注入事件的 `dwExtraInfo`（ASCII “HYPR”）：钩子见到它不做任何判定，直接放行。
+pub(crate) const HYPER_MARK: usize = 0x4859_5052;
+
+/// 补按的四个修饰键（按下顺序）：虚拟键码、扫描码、是否扩展键。
+const MODS: [(u16, u16, bool); 4] = [
+    (0xA2, 0x1D, false),
+    (0xA4, 0x38, false),
+    (0xA0, 0x2A, false),
+    (0x5B, 0x5B, true),
+];
+
+/// 大写锁定的虚拟键码与扫描码。
+const CAPS: (u16, u16) = (0x14, 0x3A);
+
+/// 一次要注入的按键。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Stroke {
+    vk: u16,
+    scan: u16,
+    extended: bool,
+    up: bool,
+}
+
+/// 开启中的 Hyper Key。
+struct Hyper {
+    key: HyperKey,
+    rules: HyperRules,
+    state: HyperState,
+    /// 这次按下 Hyper 时例外应用在前台：从按下到抬起原样放行。
+    yielding: bool,
+    /// 已按下的非修饰键（判断自动重复）。
+    pressed: Vec<u16>,
+}
+
+static HYPER: Mutex<Option<Hyper>> = Mutex::new(None);
+
+/// 钩子回调对一次按键的处理结果。
+pub(crate) enum Filtered {
+    /// 不归 Hyper 处理：走原有流程。
+    Continue,
+    /// 已吞掉（含触发快捷键、转发、点按）：回调返回 1。
+    Handled,
+    /// 录制中按住 Hyper 按下了能映射的键：以 ✦ + 该键结束录制并吞掉。
+    Recorded(Key),
+}
+
+fn lock() -> MutexGuard<'static, Option<Hyper>> {
+    HYPER.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Hyper 键的虚拟键码（低级钩子报告区分左右的键码）。
+fn hyper_vk(key: HyperKey) -> u16 {
+    match key {
+        HyperKey::CapsLock => CAPS.0,
+        HyperKey::RightCtrl => 0xA3,
+        HyperKey::RightAlt => 0xA5,
+        HyperKey::RightCmd => 0x5C,
+    }
+}
+
+/// 修饰键（Shift / Ctrl / Alt 及左右各键、两个 Win 键）不进 Hyper 判定。
+fn is_modifier(vk: u16) -> bool {
+    matches!(vk, 0x10..=0x12 | 0xA0..=0xA5 | 0x5B | 0x5C)
+}
+
+/// 转发一次按键要注入的序列：本次按住第一次转发时先补按四个修饰键，再注入原键。
+fn forward_inputs(key: Stroke, first: bool) -> Vec<Stroke> {
+    let mods = MODS
+        .iter()
+        .filter(|_| first)
+        .map(|&(vk, scan, extended)| Stroke {
+            vk,
+            scan,
+            extended,
+            up: false,
+        });
+    mods.chain([key]).collect()
+}
+
+/// 松开 Hyper 时要注入的序列：转发过则按相反顺序放开四个修饰键；`tap` 时补发一次大写锁定。
+fn release_inputs(forwarded: bool, tap: bool) -> Vec<Stroke> {
+    let mods = MODS
+        .iter()
+        .rev()
+        .filter(|_| forwarded)
+        .map(|&(vk, scan, extended)| Stroke {
+            vk,
+            scan,
+            extended,
+            up: true,
+        });
+    let caps = [false, true].into_iter().filter(|_| tap).map(|up| Stroke {
+        vk: CAPS.0,
+        scan: CAPS.1,
+        extended: false,
+        up,
+    });
+    mods.chain(caps).collect()
+}
+
+/// 注入一串按键（带 `HYPER_MARK`）；注入数不足时写警告（如管理员权限窗口在前台时被系统拦下）。
+fn inject(strokes: &[Stroke]) {
+    if strokes.is_empty() {
+        return;
+    }
+    let inputs: Vec<INPUT> = strokes
+        .iter()
+        .map(|s| {
+            let mut flags = KEYBD_EVENT_FLAGS(0);
+            if s.extended {
+                flags |= KEYEVENTF_EXTENDEDKEY;
+            }
+            if s.up {
+                flags |= KEYEVENTF_KEYUP;
+            }
+            INPUT {
+                r#type: INPUT_KEYBOARD,
+                Anonymous: INPUT_0 {
+                    ki: KEYBDINPUT {
+                        wVk: VIRTUAL_KEY(s.vk),
+                        wScan: s.scan,
+                        dwFlags: flags,
+                        time: 0,
+                        dwExtraInfo: HYPER_MARK,
+                    },
+                },
+            }
+        })
+        .collect();
+    // SAFETY: 有效的 INPUT 数组。
+    let sent = unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
+    if sent as usize != inputs.len() {
+        event_loop::post_job(move || log::warn!("hyper: 注入 {sent}/{} 个按键", inputs.len()));
+    }
+}
+
+/// 设置策略（主线程）；`None` 为关闭，返回 true。`Some` 时需要钩子线程在运行：启动不了时仍记下策略（状态报 `HookUnavailable`）
+/// 并返回 false，主程序随后把 ✦ 快捷键照常注册。换键时先放开补按的修饰键、清空按住状态。
+pub(crate) fn set_policy(policy: Option<HyperPolicy>) -> bool {
+    let Some(policy) = policy else {
+        reset();
+        *lock() = None;
+        return true;
+    };
+    // 启动钩子线程时它会调用 reset()：不能在持锁时启动。
+    let running = hookrt::ensure_started();
+    if !running {
+        log::warn!("hyper: 键盘钩子没能启动，✦ 快捷键改用系统热键");
+    }
+    if lock().as_ref().is_some_and(|h| h.key != policy.key) {
+        reset();
+    }
+    let rules = HyperRules {
+        hotkeys: policy.hotkeys,
+        tap_caps_lock: policy.tap_caps_lock,
+    };
+    let mut guard = lock();
+    match guard.as_mut() {
+        Some(h) => {
+            h.key = policy.key;
+            h.rules = rules;
+        }
+        None => {
+            *guard = Some(Hyper {
+                key: policy.key,
+                rules,
+                state: HyperState::default(),
+                yielding: false,
+                pressed: Vec::new(),
+            })
+        }
+    }
+    running
+}
+
+/// 放开补按的修饰键并清空按住状态（关闭、换键、钩子安装与停止时）。
+pub(crate) fn reset() {
+    let forwarded = lock().as_mut().is_some_and(|h| {
+        let out = h.state.step(HyperInput::HyperUp, &HyperRules::default());
+        h.state = HyperState::default();
+        h.yielding = false;
+        h.pressed.clear();
+        matches!(
+            out,
+            HyperOutput::Released {
+                forwarded: true,
+                ..
+            }
+        )
+    });
+    if forwarded {
+        inject(&release_inputs(true, false));
+    }
+}
+
+/// 运行状态：未开启为 `Off`；钩子线程没在运行为 `HookUnavailable`；否则 `Active`。
+pub(crate) fn health() -> HyperStatus {
+    if lock().is_none() {
+        HyperStatus::Off
+    } else if hookrt::running() {
+        HyperStatus::Active
+    } else {
+        HyperStatus::HookUnavailable
+    }
+}
+
+/// 钩子线程：在录制与切换器判定之前处理一次按键（带 `HYPER_MARK` 的注入事件不会进来）。
+/// `extended` 为扩展键标志，`recording` 为录制进行中。
+pub(crate) fn filter(ev: KeyEvent, extended: bool, recording: bool) -> Filtered {
+    let out = {
+        let mut guard = lock();
+        let Some(h) = guard.as_mut() else {
+            return Filtered::Continue;
+        };
+        let input = if ev.vk == hyper_vk(h.key) {
+            if ev.down && !h.state.held() && !h.yielding {
+                h.yielding = hookrt::front_rule().is_some_and(|(_, rule)| yields(rule));
+            }
+            if h.yielding {
+                h.yielding = ev.down;
+                return Filtered::Continue;
+            }
+            if ev.down {
+                HyperInput::HyperDown
+            } else {
+                HyperInput::HyperUp
+            }
+        } else {
+            // 切换器与健康探测注入的无操作键同修饰键一样走原有流程。
+            if is_modifier(ev.vk) || ev.vk == VK_NOOP {
+                return Filtered::Continue;
+            }
+            let repeat = h.pressed.contains(&ev.vk);
+            if !ev.down {
+                h.pressed.retain(|&vk| vk != ev.vk);
+            } else if !repeat {
+                h.pressed.push(ev.vk);
+            }
+            let key = key_for(ev.vk, ev.scan);
+            if recording && ev.down && h.state.held() {
+                // 录制吞掉这次按键：映射不了的键同录制原有规则一样吞掉继续等，都不算点按。
+                h.state.mark_used();
+                return key.map_or(Filtered::Handled, Filtered::Recorded);
+            }
+            HyperInput::Key {
+                code: ev.vk,
+                key,
+                down: ev.down,
+                repeat: ev.down && repeat,
+            }
+        };
+        h.state.step(input, &h.rules)
+    };
+    match out {
+        HyperOutput::Pass => Filtered::Continue,
+        HyperOutput::Swallow => Filtered::Handled,
+        HyperOutput::Hotkey(id) => {
+            event_loop::post_job(move || event_loop::dispatch(Event::Hotkey(id)));
+            Filtered::Handled
+        }
+        HyperOutput::Forward { first } => {
+            let key = Stroke {
+                vk: ev.vk,
+                scan: ev.scan,
+                extended,
+                up: !ev.down,
+            };
+            inject(&forward_inputs(key, first));
+            Filtered::Handled
+        }
+        HyperOutput::Released { tap, forwarded } => {
+            inject(&release_inputs(forwarded, tap));
+            Filtered::Handled
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 只比较虚拟键码与是否抬起。
+    fn pairs(strokes: &[Stroke]) -> Vec<(u16, bool)> {
+        strokes.iter().map(|s| (s.vk, s.up)).collect()
+    }
+
+    #[test]
+    fn hyper_vk_for_key() {
+        assert_eq!(hyper_vk(HyperKey::CapsLock), 0x14);
+        assert_eq!(hyper_vk(HyperKey::RightCtrl), 0xA3);
+    }
+
+    #[test]
+    fn forward_inputs_order() {
+        let key = Stroke {
+            vk: 0x48,
+            scan: 0x23,
+            extended: false,
+            up: false,
+        };
+        let first = forward_inputs(key, true);
+        assert_eq!(
+            pairs(&first),
+            [
+                (0xA2, false),
+                (0xA4, false),
+                (0xA0, false),
+                (0x5B, false),
+                (0x48, false)
+            ]
+        );
+        // 原键保留扫描码与扩展键标志；左 Win 是扩展键。
+        assert_eq!(first.last(), Some(&key));
+        assert!(first[3].extended);
+        let up = Stroke { up: true, ..key };
+        assert_eq!(forward_inputs(up, false), [up]);
+    }
+
+    #[test]
+    fn release_inputs_order() {
+        assert_eq!(
+            pairs(&release_inputs(true, false)),
+            [(0x5B, true), (0xA0, true), (0xA4, true), (0xA2, true)]
+        );
+        assert_eq!(
+            pairs(&release_inputs(false, true)),
+            [(0x14, false), (0x14, true)]
+        );
+        assert!(release_inputs(false, false).is_empty());
+        assert_eq!(release_inputs(true, true).len(), 6);
+    }
+}

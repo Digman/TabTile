@@ -326,7 +326,7 @@ impl Control {
                 p.hotkeys.len()
             ))
         );
-        policy.is_none()
+        super::hyper::set_policy(policy)
     }
 
     pub fn set_switcher_policy(&mut self, policy: &SwitcherPolicy) {

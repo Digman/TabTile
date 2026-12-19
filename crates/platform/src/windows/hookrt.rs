@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
 use std::thread::JoinHandle;
 use std::time::Instant;
 
-use tabtile_core::shortcut::Mods;
+use tabtile_core::shortcut::{Mods, Shortcut};
 use tabtile_core::switcher::{Exception, NoIntercept, TriggerSpec, app_matches};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
@@ -25,16 +25,17 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, GWL_STYLE, GetForegroundWindow, GetMessageW, GetWindowLongW,
-    HC_ACTION, HHOOK, IsZoomed, KBDLLHOOKSTRUCT, LLKHF_INJECTED, MSG, MSLLHOOKSTRUCT, PostMessageW,
-    PostThreadMessageW, SetWindowsHookExW, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL,
-    WM_APP, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONDOWN,
-    WM_SYSKEYDOWN, WM_XBUTTONDOWN,
+    HC_ACTION, HHOOK, IsZoomed, KBDLLHOOKSTRUCT, LLKHF_EXTENDED, LLKHF_INJECTED, MSG,
+    MSLLHOOKSTRUCT, PostMessageW, PostThreadMessageW, SetWindowsHookExW, UnhookWindowsHookEx,
+    WH_KEYBOARD_LL, WH_MOUSE_LL, WM_APP, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_MOUSEWHEEL,
+    WM_QUIT, WM_RBUTTONDOWN, WM_SYSKEYDOWN, WM_XBUTTONDOWN,
 };
 
 use super::hook::{
     HookConfig, HookMsg, HookState, KeyEvent, RecordStep, VK_NOOP, Verdict, decide, passthrough,
     record,
 };
+use super::hyper::{self, Filtered, HYPER_MARK};
 use super::snapshot::real_pid;
 use super::{
     event_loop, exe_name, from_rect, is_borderless_fullscreen, now_ms, rawinput, window_rect,
@@ -517,6 +518,12 @@ pub(crate) fn stop() {
         let _ = h.join();
     }
     THREAD.store(0, Ordering::SeqCst);
+    hyper::reset();
+}
+
+/// 钩子线程是否在运行（Hyper Key 的状态用）。
+pub(crate) fn running() -> bool {
+    HANDLE.lock().unwrap_or_else(|e| e.into_inner()).is_some()
 }
 
 /// 向钩子线程投递一条消息（参数为 `wparam`）；线程未启动时什么也不做。
@@ -545,7 +552,7 @@ pub(crate) fn watch_clicks(panel: Option<Rect>, wheel: bool) {
 }
 
 /// 启动钩子线程（已启动时直接返回 true）；同时在主窗口注册 Raw Input 键盘输入，注册失败时撤销钩子并返回 false。
-fn ensure_started() -> bool {
+pub(crate) fn ensure_started() -> bool {
     let mut handle = HANDLE.lock().unwrap_or_else(|e| e.into_inner());
     if handle.is_some() {
         return true;
@@ -722,6 +729,8 @@ fn install() -> bool {
         cmd: held(VK_LWIN) || held(VK_RWIN),
     };
     STATE.with_borrow_mut(|s| *s = HookState::new(mods));
+    // 重装前后可能漏掉了 Hyper 键的抬起：放开补按的修饰键，按住状态从头开始。
+    hyper::reset();
     // 重装前后可能漏掉了修饰键事件：按实际按键重新判定鼠标拖动。
     feed_mods(None);
     match hook {
@@ -756,8 +765,8 @@ pub(crate) fn send_noop(extra: usize) -> u32 {
     }
 }
 
-/// 触发组合出现时是否交还给前台应用：按当时的前台窗口判定例外规则，应用名按前台 HWND 缓存一项。
-fn passthrough_now() -> bool {
+/// 当前前台窗口及其例外规则（应用名按前台 HWND 缓存一项）；前台切换中最多等 `FG_WAIT`，仍没有前台窗口时为 `None`。
+pub(crate) fn front_rule() -> Option<(HWND, Option<NoIntercept>)> {
     // SAFETY: 只读查询前台窗口。
     let mut fg = unsafe { GetForegroundWindow() };
     // 前台切换进行中（例如刚点击另一个窗口）时前台会短暂为空：最多等 FG_WAIT 让切换完成，仍为空时按无例外处理。
@@ -769,7 +778,7 @@ fn passthrough_now() -> bool {
     }
     FG_WAITED.set(FG_WAIT.saturating_sub(deadline.saturating_duration_since(Instant::now())));
     if fg.is_invalid() {
-        return false;
+        return None;
     }
     let epoch = EXCEPTIONS_EPOCH.load(Ordering::SeqCst);
     let rule = match CACHE.get() {
@@ -786,7 +795,12 @@ fn passthrough_now() -> bool {
             rule
         }
     };
-    passthrough(rule, || borderless_fullscreen(fg))
+    Some((fg, rule))
+}
+
+/// 触发组合出现时是否交还给前台应用：按当时的前台窗口判定例外规则，没有前台窗口时按无例外处理。
+fn passthrough_now() -> bool {
+    front_rule().is_some_and(|(fg, rule)| passthrough(rule, || borderless_fullscreen(fg)))
 }
 
 /// 窗口是否为无边框全屏：无边框窗口的窗口矩形即可见外框，不调用 DWM。
@@ -881,6 +895,12 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
     // SAFETY: HC_ACTION 时 lparam 指向系统提供的 KBDLLHOOKSTRUCT。
     let kb = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
     let down = matches!(wparam.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
+    if kb.dwExtraInfo == HYPER_MARK {
+        // Hyper 注入的按键不做任何判定；照常回报，Raw Input 会收到它们。
+        rawinput::post_hook_seen(kb.vkCode as u16, down, true, kb.time, kb.dwExtraInfo);
+        // SAFETY: 原样交给下一个钩子。
+        return unsafe { CallNextHookEx(None, code, wparam, lparam) };
+    }
     let ev = KeyEvent {
         vk: kb.vkCode as u16,
         scan: kb.scanCode as u16,
@@ -893,6 +913,21 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
         hover_step(Hover::abandon);
     }
     let rec = RECORD.load(Ordering::SeqCst);
+    match hyper::filter(ev, kb.flags.0 & LLKHF_EXTENDED.0 != 0, rec != 0) {
+        Filtered::Continue => {}
+        Filtered::Handled => return LRESULT(1),
+        Filtered::Recorded(key) => {
+            finish_record(
+                rec,
+                Some(Shortcut {
+                    mods: Mods::ALL,
+                    key,
+                }),
+                true,
+            );
+            return LRESULT(1);
+        }
+    }
     if rec != 0 {
         // 录制期间修饰键照常放行，拖动判定照常更新：录制一结束（含从设置窗口取消）就能立即拖动。
         feed_mods(Some((ev.vk, down)));
@@ -903,20 +938,7 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
                 shortcut,
                 inject_noop,
             } => {
-                // 只有第一次结束录制的按键发出结果；主线程同时结束录制时以先到者为准。
-                if RECORD
-                    .compare_exchange(rec, 0, Ordering::SeqCst, Ordering::SeqCst)
-                    .is_ok()
-                {
-                    let token = (rec - 1) as u32;
-                    event_loop::post_job(move || {
-                        event_loop::dispatch(Event::Recorded {
-                            token,
-                            shortcut,
-                            hyper: false,
-                        })
-                    });
-                }
+                finish_record(rec, shortcut, false);
                 if inject_noop {
                     deliver(vec![HookMsg::InjectNoop], ev.now_ms);
                 }
@@ -970,6 +992,24 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
     }
     // SAFETY: 把事件交给下一个钩子，参数原样传递。
     unsafe { CallNextHookEx(None, code, wparam, lparam) }
+}
+
+/// 以 `shortcut` 结束录制（`rec` 为回调开始时读到的录制标记，`hyper` 为按住 Hyper 录到的组合）：
+/// 只有第一次结束录制的按键发出结果，主线程同时结束录制时以先到者为准。
+fn finish_record(rec: u64, shortcut: Option<Shortcut>, hyper: bool) {
+    if RECORD
+        .compare_exchange(rec, 0, Ordering::SeqCst, Ordering::SeqCst)
+        .is_ok()
+    {
+        let token = (rec - 1) as u32;
+        event_loop::post_job(move || {
+            event_loop::dispatch(Event::Recorded {
+                token,
+                shortcut,
+                hyper,
+            })
+        });
+    }
 }
 
 /// 向主窗口投递一条消息（主窗口不存在时丢弃）。
