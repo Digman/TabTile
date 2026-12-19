@@ -1,7 +1,9 @@
 //! Hyper Key：把一个不常用的键变成 ⌃⌥⇧⌘（Windows 为 Ctrl+Alt+Shift+Win）的设置与判定。
 
 mod convert;
+mod keys;
 pub use convert::*;
+pub use keys::*;
 
 use crate::binding::BindingTarget;
 use crate::shortcut::Shortcut;
