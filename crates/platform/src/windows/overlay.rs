@@ -71,6 +71,8 @@ const ARROW_H: f32 = 10.0;
 const ARROW_LINE: f32 = 1.5;
 const ARROW_GAP: f32 = 2.0;
 const ARROW_TEXT_GAP: f32 = 4.0;
+/// 多窗口标签列表的按键提示里，“选择”与后面左右箭头之间的间距（逻辑单位）。
+const HINT_SEGMENT_GAP: f32 = 8.0;
 
 /// 面板大小的绘制表面：隐藏时整体释放（屏幕编号角标也用它）。
 pub(super) struct Surface {
@@ -1076,7 +1078,8 @@ fn draw_title(
 }
 
 /// 面板底部一行（必须在 BeginDraw 与 EndDraw 之间调用，三种样式共用）：Q 的确认提示优先，否则按键提示，
-/// 模型要求时（`arrows`）按键提示前画上下箭头、与文字一起居中；`y` 为这一行的顶边、`width` 为面板宽（均为物理像素），
+/// 模型要求时（`arrows`）按键提示前画上下箭头、有 `window_hint` 时提示后再接左右箭头与第二段文字，整组居中；
+/// `y` 为这一行的顶边、`width` 为面板宽（均为物理像素），
 /// `y` 为 None 时不画。
 fn draw_footer(
     t: &ID2D1DCRenderTarget,
@@ -1104,13 +1107,26 @@ fn draw_footer(
     let brush = unsafe { t.CreateSolidColorBrush(&c, None) }?;
     let leading = text_format(dwrite, size * s, false, DWRITE_FONT_WEIGHT_NORMAL);
     match leading.filter(|_| model.prompt.is_none() && model.arrows) {
-        // 箭头与文字作为一组居中：组宽 = 两箭头 + 间距 + 与文字的间距 + 实测字宽。
+        // 箭头与文字作为一组居中：组宽 = 上下箭头 + 与文字的间距 + 实测字宽；有 `window_hint` 时再接段间距、
+        // 左右箭头、与文字的间距和第二段字宽。放不下时截短最后一段文字。
         Some(lf) => {
             let (w, h, d) = (ARROW_W * s, ARROW_H * s, (ARROW_W + ARROW_GAP) * s);
             let arrows_w = w + d;
-            let room = width - 2.0 * pad - arrows_w - ARROW_TEXT_GAP * s;
-            let tw = text_width(dwrite, text, &lf).ceil().min(room);
-            let x = ((width - (arrows_w + ARROW_TEXT_GAP * s + tw)) / 2.0).round();
+            let side_w = 2.0 * h + ARROW_GAP * s;
+            let (gap, seg) = (ARROW_TEXT_GAP * s, HINT_SEGMENT_GAP * s);
+            let extra = model.window_hint.map_or(0.0, |_| seg + side_w + gap);
+            let room = width - 2.0 * pad - arrows_w - gap - extra;
+            let tw = text_width(dwrite, text, &lf).ceil();
+            let (tw, sw) = match model.window_hint {
+                None => (tw.min(room), 0.0),
+                Some(second) => (
+                    tw,
+                    text_width(dwrite, second, &lf)
+                        .ceil()
+                        .min((room - tw).max(0.0)),
+                ),
+            };
+            let x = ((width - (arrows_w + gap + tw + extra + sw)) / 2.0).round();
             let top = y + (line_h - h) / 2.0;
             let m = ARROW_LINE * s / 2.0;
             let at = |u: f32, v: f32| (x + u, top + v);
@@ -1134,9 +1150,42 @@ fn draw_footer(
                 t,
                 text,
                 &lf,
-                rect_f(x + arrows_w + ARROW_TEXT_GAP * s, y, tw, line_h),
+                rect_f(x + arrows_w + gap, y, tw, line_h),
                 &brush,
             );
+            if let Some(second) = model.window_hint {
+                // 左右箭头：横放的两支，组宽 side_w、高 w，左支箭头朝左、右支朝右。
+                let sx = x + arrows_w + gap + tw + seg;
+                let d = h + ARROW_GAP * s;
+                let top = y + (line_h - w) / 2.0;
+                let at = |u: f32, v: f32| (sx + u, top + v);
+                stroke(
+                    t,
+                    &[
+                        &[at(h - m, w / 2.0), at(m, w / 2.0)],
+                        &[at(w / 2.0, m), at(m, w / 2.0), at(w / 2.0, w - m)],
+                        &[at(d + m, w / 2.0), at(d + h - m, w / 2.0)],
+                        &[
+                            at(d + h - w / 2.0, m),
+                            at(d + h - m, w / 2.0),
+                            at(d + h - w / 2.0, w - m),
+                        ],
+                    ],
+                    ARROW_LINE * s,
+                    c,
+                )?;
+                draw_text(
+                    t,
+                    second,
+                    &lf,
+                    rect_f(sx + side_w + gap, y, sw, line_h),
+                    &brush,
+                );
+                PARTS.with_borrow_mut(|parts| {
+                    parts.push("window-arrows".to_owned());
+                    parts.push("window-hint".to_owned());
+                });
+            }
         }
         None => draw_text(
             t,

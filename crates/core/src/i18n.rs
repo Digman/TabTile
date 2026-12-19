@@ -267,6 +267,8 @@ labels! {
     CATEGORY_EDGES => "贴边", "Edges";
     CATEGORY_DISPLAYS => "显示器", "Displays";
     TABS_HINT => "选择  Enter 切换  W 关闭标签页  Esc 取消", "Select  Enter Switch  W Close tab  Esc Cancel";
+    TABS_SELECT_HINT => "选择", "Select";
+    TABS_WINDOW_HINT => "切换窗口  Enter 切换  W 关闭标签页  Esc 取消", "Switch window  Enter Switch  W Close tab  Esc Cancel";
     FALLBACK_HINT => "选择  Enter 切换窗口  Esc 取消", "Select  Enter Switch window  Esc Cancel";
     TABS_UNAVAILABLE => "无法读取标签页，本次只切换窗口。", "Tabs unavailable. Switching windows only.";
     TABS_PARTIAL => "部分标签页不可用", "Some tabs are unavailable.";

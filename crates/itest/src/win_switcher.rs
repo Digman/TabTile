@@ -1634,6 +1634,7 @@ fn sample_model(
         capture: false,
         tabs: None,
         arrows: false,
+        window_hint: None,
         top: None,
     };
     (model, icons)

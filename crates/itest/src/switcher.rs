@@ -284,7 +284,7 @@ pub(crate) fn badge_layout_cases(c: &mut Cases) {
 
 /// 标签列表浮层（两平台共用）：用 `TabSession` 驱动生产建模与排布（上沿与控制器一样按首帧逻辑单位居中、之后沿用），
 /// 逐个用例显示后核对画出的部件（`overlay_parts`）、可见行与面板的位置（见 `tabs_frame_check`），并截下面板。
-/// 用例：`tabs-two-windows`、`tabs-72`（3 窗 72 个，选中第 40 个）、`tabs-long`（长标题、同名、空标题）、
+/// 用例：`tabs-two-windows`（提示带“←→ 切换窗口”一段）、`tabs-72`（3 窗 72 个，选中第 40 个）、`tabs-long`（长标题、同名、空标题）、
 /// `tabs-single`（无段头）、`tabs-groups`（组名胶囊、竖线与缩进）、`tabs-unknown-active`（不画对勾）、`tabs-entry`
 /// （窗口项无序号、无对勾，段头无计数）、`tabs-confirm`、`tabs-after-close`（关掉一行后上沿不变、高度减一行）、
 /// `fallback`（回退的窗口列表：先回退提示，提示消退后为带箭头的按键提示）。标题都是通用文字。
@@ -387,7 +387,14 @@ pub(crate) fn tabs_overlay_cases(c: &mut Cases) {
     ]);
     must.extend(all("tab", 0..8));
     must.extend(all("number", 0..8));
-    must.extend(words(&["check:1", "check:5", "hint", "arrows"]));
+    must.extend(words(&[
+        "check:1",
+        "check:5",
+        "hint",
+        "arrows",
+        "window-arrows",
+        "window-hint",
+    ]));
     let height = m.layout.as_ref().map_or(0.0, |l| l.height);
     run(
         c,
@@ -478,7 +485,19 @@ pub(crate) fn tabs_overlay_cases(c: &mut Cases) {
     let m = frame(&t, Lang::En, None);
     let mut must = words(&["heading", "position", "check:1", "hint", "arrows"]);
     must.extend(all("tab", 0..4));
-    run(c, "tabs-single", &m, must, &["section:", "count:", "thumb"]);
+    run(
+        c,
+        "tabs-single",
+        &m,
+        must,
+        &[
+            "section:",
+            "count:",
+            "thumb",
+            "window-arrows",
+            "window-hint",
+        ],
+    );
 
     // tabs-groups：标签组（标题末尾的组说明）：组名胶囊画在组内第一个标签之上（行 1 与行 5），组内标题缩进、不带组说明，
     // 每段组内标签左侧有一条竖线（按段内第一个标签命名：rail:1 连起标签 1、2，rail:4 为标签 4）。

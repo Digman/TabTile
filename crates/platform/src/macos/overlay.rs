@@ -54,6 +54,8 @@ const ARROW_H: f64 = 10.0;
 const ARROW_LINE: f64 = 1.5;
 const ARROW_GAP: f64 = 2.0;
 const ARROW_TEXT_GAP: f64 = 4.0;
+/// 多窗口标签列表的按键提示里，“选择”与后面左右箭头之间的间距。
+const HINT_SEGMENT_GAP: f64 = 8.0;
 
 define_class!(
     // SAFETY: NSView 子类只重写下面这些方法，不实现 Drop。
@@ -510,7 +512,8 @@ fn name(layer: &CALayer, part: &str) {
     layer.setName(Some(&NSString::from_str(part)));
 }
 
-/// 面板底部一行（三种样式共用）：Q 的确认提示优先，否则按键提示；`y` 为这一行的顶边，None 时不画。
+/// 面板底部一行（三种样式共用）：Q 的确认提示优先，否则按键提示（模型要求时前面画上下箭头，有 `window_hint` 时
+/// 后面再接左右箭头与第二段文字）；`y` 为这一行的顶边，None 时不画。
 fn footer(
     root: &CALayer,
     model: &OverlayModel,
@@ -538,11 +541,38 @@ fn footer(
     );
     name(&line, part);
     if part == "hint" && model.arrows {
-        // 箭头与文字作为一组居中：组宽 = 两箭头 + 间距 + 与文字的间距 + 实测字宽。
+        // 箭头与文字作为一组居中：组宽 = 上下箭头 + 与文字的间距 + 实测字宽；有 `window_hint` 时再接段间距、
+        // 左右箭头、与文字的间距和第二段字宽。放不下时截短最后一段文字。
         let arrows_w = 2.0 * ARROW_W + ARROW_GAP;
-        let room = width - 2.0 * PADDING - arrows_w - ARROW_TEXT_GAP;
-        let tw = line.preferredFrameSize().width.ceil().min(room);
-        let x = (width - (arrows_w + ARROW_TEXT_GAP + tw)) / 2.0;
+        let side_w = 2.0 * ARROW_H + ARROW_GAP;
+        let side = model.window_hint.map(|text| {
+            text_layer(
+                text,
+                size,
+                &color,
+                CGRect::new(
+                    CGPoint::new(PADDING, y),
+                    CGSize::new(width - 2.0 * PADDING, LINE_H),
+                ),
+                scale,
+            )
+        });
+        let extra = side
+            .as_ref()
+            .map_or(0.0, |_| HINT_SEGMENT_GAP + side_w + ARROW_TEXT_GAP);
+        let room = width - 2.0 * PADDING - arrows_w - ARROW_TEXT_GAP - extra;
+        let tw = line.preferredFrameSize().width.ceil();
+        let (tw, sw) = match &side {
+            None => (tw.min(room), 0.0),
+            Some(l) => (
+                tw,
+                l.preferredFrameSize()
+                    .width
+                    .ceil()
+                    .min((room - tw).max(0.0)),
+            ),
+        };
+        let x = (width - (arrows_w + ARROW_TEXT_GAP + tw + extra + sw)) / 2.0;
         let (w, h, d) = (ARROW_W, ARROW_H, ARROW_W + ARROW_GAP);
         let m = ARROW_LINE / 2.0;
         let path = polyline(&[
@@ -572,6 +602,40 @@ fn footer(
         ));
         // SAFETY: 对齐方式为系统常量。
         unsafe { line.setAlignmentMode(kCAAlignmentLeft) };
+        if let Some(second) = side {
+            // 左右箭头：横放的两支，组宽 side_w、高 ARROW_W，左支箭头朝左、右支朝右。
+            let sx = x + arrows_w + ARROW_TEXT_GAP + tw + HINT_SEGMENT_GAP;
+            let d = h + ARROW_GAP;
+            let path = polyline(&[
+                &[(h - m, w / 2.0), (m, w / 2.0)],
+                &[(w / 2.0, m), (m, w / 2.0), (w / 2.0, w - m)],
+                &[(d + m, w / 2.0), (d + h - m, w / 2.0)],
+                &[
+                    (d + h - w / 2.0, m),
+                    (d + h - m, w / 2.0),
+                    (d + h - w / 2.0, w - m),
+                ],
+            ]);
+            let pair = shape_layer(
+                CGRect::new(
+                    CGPoint::new(sx, y + (LINE_H - w) / 2.0),
+                    CGSize::new(side_w, w),
+                ),
+                &path,
+                ARROW_LINE,
+                &color,
+            );
+            name(&pair, "window-arrows");
+            root.addSublayer(&pair);
+            second.setFrame(CGRect::new(
+                CGPoint::new(sx + side_w + ARROW_TEXT_GAP, y),
+                CGSize::new(sw, LINE_H),
+            ));
+            // SAFETY: 对齐方式为系统常量。
+            unsafe { second.setAlignmentMode(kCAAlignmentLeft) };
+            name(&second, "window-hint");
+            root.addSublayer(&second);
+        }
     }
     root.addSublayer(&line);
 }
@@ -1589,6 +1653,7 @@ pub(crate) fn prewarm() {
         capture: false,
         tabs: None,
         arrows: false,
+        window_hint: None,
         top: None,
     };
     let solid = Bitmap {

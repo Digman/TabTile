@@ -490,6 +490,7 @@ mod tests {
             capture: false,
             tabs: None,
             arrows: false,
+            window_hint: None,
             top: None,
         }
     }

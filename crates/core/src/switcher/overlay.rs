@@ -96,6 +96,8 @@ pub struct OverlayModel {
     pub tabs: Option<TabsView>,
     /// 平台在底部按键提示文字前画上下两个箭头（标签列表与其回退的窗口列表；文案里不含箭头）。
     pub arrows: bool,
+    /// 标签列表有两个及以上窗口时，平台在 `hint` 之后画左右两个箭头再画这段文字（← / → 跳窗口的提示）；其余为 None。
+    pub window_hint: Option<&'static str>,
     /// 面板上沿距显示器上沿的逻辑距离（标签列表首次显示后固定）；None 时平台照旧居中。
     pub top: Option<f64>,
 }
@@ -253,6 +255,7 @@ pub fn overlay_model(
         capture: false,
         tabs: None,
         arrows: false,
+        window_hint: None,
         top: None,
     }
 }
@@ -339,12 +342,22 @@ pub fn tabs_overlay_model(
         .or(c.busy.then_some(i18n::TAB_CLOSING))
         .or(c.notice)
         .map(|l| l.text(lang).to_owned());
+    // 两个及以上窗口时 ← / → 能跳窗口，提示分成“↑↓ 选择”与“←→ 切换窗口 …”两段。
+    let windows = t.windows().len() >= 2;
+    let (hint, window_hint) = match (c.show_hints, windows) {
+        (false, _) => (None, None),
+        (true, false) => (Some(i18n::TABS_HINT.text(lang)), None),
+        (true, true) => (
+            Some(i18n::TABS_SELECT_HINT.text(lang)),
+            Some(i18n::TABS_WINDOW_HINT.text(lang)),
+        ),
+    };
     OverlayModel {
         lang,
         selected: t.selected(),
         columns: 1,
         title: String::new(),
-        hint: c.show_hints.then(|| i18n::TABS_HINT.text(lang)),
+        hint,
         prompt,
         screen: display.frame,
         scale: display.scale,
@@ -358,6 +371,7 @@ pub fn tabs_overlay_model(
         }),
         tiles,
         arrows: true,
+        window_hint,
         top: c.top,
     }
 }
@@ -872,8 +886,36 @@ mod tests {
         assert_eq!(m.tiles[0].app, "com.google.Chrome");
         assert_eq!(m.tiles[0].app_name, "Google Chrome");
         assert_eq!(m.tiles[2].title, "c");
-        assert_eq!(m.hint, Some(i18n::TABS_HINT.text(Lang::Zh)));
+        assert_eq!(m.hint, Some(i18n::TABS_SELECT_HINT.text(Lang::Zh)));
+        assert_eq!(m.window_hint, Some(i18n::TABS_WINDOW_HINT.text(Lang::Zh)));
         assert_eq!(m.prompt, None);
+    }
+
+    /// 两个及以上窗口且开着按键提示时，提示分两段：↑↓ 选择，←→ 切换窗口及其余按键；一个窗口或关掉提示时没有第二段。
+    #[test]
+    fn tabs_hint_window_segment() {
+        let d = display(0, 2560, 1.0);
+        let two = tabs_session(vec![
+            tab_strip(1, &["a", "b"], 0, false),
+            tab_strip(2, &["c"], 0, false),
+        ]);
+        let m = tabs_overlay_model(&two, &chrome(true, false, None), &d, Lang::Zh);
+        assert_eq!(
+            (m.hint, m.window_hint, m.arrows),
+            (
+                Some(i18n::TABS_SELECT_HINT.text(Lang::Zh)),
+                Some(i18n::TABS_WINDOW_HINT.text(Lang::Zh)),
+                true
+            )
+        );
+        let off = tabs_overlay_model(&two, &chrome(false, false, None), &d, Lang::Zh);
+        assert_eq!((off.hint, off.window_hint), (None, None));
+        let one = tabs_session(vec![tab_strip(1, &["a", "b"], 0, false)]);
+        let m = tabs_overlay_model(&one, &chrome(true, false, None), &d, Lang::En);
+        assert_eq!(
+            (m.hint, m.window_hint),
+            (Some(i18n::TABS_HINT.text(Lang::En)), None)
+        );
     }
 
     /// 同一组的连续标签前加一行组名（名称与标签数），组内标签缩进、标题去掉组说明；序号仍按窗口内顺序连续编，
