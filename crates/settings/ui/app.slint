@@ -129,6 +129,7 @@ export component AppWindow inherits Window {
     in property <HyperDialogData> hyper-dialog;
     callback hyper-dialog-confirm();
     callback hyper-dialog-cancel();
+    callback hyper-dialog-dismiss();
     // 布局动作的全部类别（布局快捷键页的类别索引）。
     in property <[string]> binding-categories;
     // 每个类别的动作数，与 binding-categories 一一对应。
@@ -619,6 +620,7 @@ export component AppWindow inherits Window {
         data: root.hyper-dialog;
         confirm => { root.hyper-dialog-confirm(); }
         cancel => { root.hyper-dialog-cancel(); }
+        dismiss => { root.hyper-dialog-dismiss(); }
     }
     if root.quit-open && root.fatal == "": QuitDialog {
         confirm => {

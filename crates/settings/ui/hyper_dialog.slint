@@ -1,5 +1,6 @@
 // Hyper Key 的确认框（窗口内的浮层）：开启时问是否把布局快捷键一键换成 ✦，关闭时问是否换回。
-// 两个按钮都会保存所选的键，区别只在转换（换回）与否，所以 Esc 等同第二个按钮、回车等同第一个按钮。
+// 两个按钮都会保存所选的键，区别只在转换（换回）与否；回车等同第一个按钮。Esc 取消这次改选（下拉回到原来的键、配置不变），
+// 不等同第二个按钮：关闭时“保持不变”会清掉转换记录，按 Esc 想撤回的人会因此再也换不回去。
 // 文字随界面语言由程序下发。正文里有 ✦，所以指定 Theme.symbol-font；按钮不能指定字体，按钮文字里没有 ✦。
 import { Button } from "std-widgets.slint";
 import { Theme } from "widgets.slint";
@@ -16,6 +17,8 @@ export component HyperDialog inherits Rectangle {
     in property <HyperDialogData> data;
     callback confirm();
     callback cancel();
+    // 取消这次改选（Esc）。
+    callback dismiss();
     background: Theme.scrim;
     TouchArea { }
     // 打开时取得键盘焦点；卡片放在本元素内，焦点在按钮上时 Esc 与回车也会传到这里。
@@ -23,7 +26,7 @@ export component HyperDialog inherits Rectangle {
         init => { self.focus(); }
         key-pressed(event) => {
             if (event.text == Key.Escape) {
-                root.cancel();
+                root.dismiss();
                 return accept;
             }
             if (event.text == Key.Return) {

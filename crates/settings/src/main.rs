@@ -298,6 +298,14 @@ impl App {
         }
     }
 
+    /// 在 Hyper Key 确认框里按了 Esc：取消这次改选，配置不变，下拉回到原来的键。
+    fn dismiss_hyper(&mut self) {
+        self.hyper_ask = None;
+        if let Some(ui) = self.ui.upgrade() {
+            self.refresh(&ui);
+        }
+    }
+
     /// 把应用加到 `pick_for` 指定的表；已在表中时在状态栏说明。
     fn add_app(&mut self, id: &str) {
         let id = id.to_owned();
@@ -1334,6 +1342,7 @@ fn main() -> Result<(), slint::PlatformError> {
     });
     ui.on_hyper_dialog_confirm(|| with_app(|a| a.answer_hyper(true)));
     ui.on_hyper_dialog_cancel(|| with_app(|a| a.answer_hyper(false)));
+    ui.on_hyper_dialog_dismiss(|| with_app(App::dismiss_hyper));
     ui.on_hover_toggled(|which, on| {
         with_app(|a| {
             let which = usize::try_from(which).unwrap_or(usize::MAX);

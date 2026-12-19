@@ -130,6 +130,11 @@ impl HyperState {
         self.held
     }
 
+    /// 拦截没收到 Hyper 键的抬起（如拦截被系统停用期间）：结束这次按住，不算点按。触发过快捷键的键的抬起照旧吞掉。
+    pub fn release_unseen(&mut self) {
+        self.held = false;
+    }
+
     /// 录制在拦截之外吞掉了一次按键：松开 Hyper 时不算点按。
     pub fn mark_used(&mut self) {
         self.used = true;
@@ -266,6 +271,23 @@ mod tests {
         assert_eq!(s.step(k(Key::Left, false, false), &r), HyperOutput::Swallow);
         assert_eq!(s.step(k(Key::Left, true, false), &r), HyperOutput::Pass);
         assert_eq!(s.step(k(Key::Left, false, false), &r), HyperOutput::Pass);
+    }
+
+    /// 拦截没收到 Hyper 键的抬起（拦截被系统停用期间）：结束这次按住，之后打字不再带修饰键；
+    /// 触发过快捷键的键的抬起仍吞掉；迟到的 Hyper 抬起不算点按。
+    #[test]
+    fn unseen_release_ends_hold_without_tap() {
+        let (mut s, r) = (HyperState::default(), rules());
+        s.step(HyperInput::HyperDown, &r);
+        assert_eq!(
+            s.step(k(Key::Left, true, false), &r),
+            HyperOutput::Hotkey(8)
+        );
+        s.release_unseen();
+        assert!(!s.held());
+        assert_eq!(s.step(k(Key::A, true, false), &r), HyperOutput::Pass);
+        assert_eq!(s.step(k(Key::Left, false, false), &r), HyperOutput::Swallow);
+        assert_eq!(s.step(HyperInput::HyperUp, &r), HyperOutput::Swallow);
     }
 
     /// 按下没经过 Hyper 的键，抬起原样放行（避免发出只有修饰键的空组合）；转发过的键在 Hyper 松开后抬起也放行。

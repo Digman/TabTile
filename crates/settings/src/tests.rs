@@ -2482,6 +2482,37 @@ mod hyper {
         s.parse().unwrap()
     }
 
+    /// “映射被改掉”给出做得到的恢复办法：在下拉里再选一次同一项不会触发任何改动，暂停再恢复才会重新写入映射。
+    #[test]
+    fn mapping_lost_reason_names_a_working_fix() {
+        for lang in [Lang::Zh, Lang::En] {
+            let reason = hyper_status_reason(HyperStatus::MappingLost, lang);
+            assert!(
+                reason.contains(i18n::PAUSE.text(lang)) && reason.contains(i18n::RESUME.text(lang)),
+                "{reason}"
+            );
+        }
+    }
+
+    /// 确认框里按 Esc 是取消这次改选，不等同第二个按钮（暂不转换 / 保持不变）：关闭时按 Esc 若等同“保持不变”，
+    /// 转换记录会被清掉，之后再也换不回去。
+    #[test]
+    fn escape_is_not_the_second_button() {
+        i_slint_backend_testing::init_no_event_loop();
+        let ui = zh_window();
+        let cancelled = std::rc::Rc::new(std::cell::Cell::new(0));
+        let dismissed = std::rc::Rc::new(std::cell::Cell::new(0));
+        let c = cancelled.clone();
+        ui.on_hyper_dialog_cancel(move || c.set(c.get() + 1));
+        let d = dismissed.clone();
+        ui.on_hyper_dialog_dismiss(move || d.set(d.get() + 1));
+        ui.set_ready(true);
+        ui.set_hyper_dialog_open(true);
+        ui.show().unwrap();
+        press_key(&ui, slint::platform::Key::Escape);
+        assert_eq!((cancelled.get(), dismissed.get()), (0, 1));
+    }
+
     // 确认框用的是 std-widgets 的按钮，不能指定字体，而界面字体里没有 ✦，写进按钮会显示成方块。
     #[test]
     fn dialog_buttons_carry_no_glyph() {
@@ -2644,6 +2675,15 @@ mod hyper {
         assert!(!ui.get_hyper().show_status);
         assert!(!ui.get_hyper_dialog_open());
 
+        // Esc 取消开启：仍是关闭，下拉回到“关闭”。
+        app.select_hyper(1);
+        let seq = app.model.seq;
+        app.dismiss_hyper();
+        assert!(!ui.get_hyper_dialog_open());
+        assert_eq!(app.model.seq, seq, "取消不提交");
+        assert_eq!(app.model.cfg.hyper.key, None);
+        assert_eq!(ui.get_hyper_index(), 0);
+
         app.select_hyper(1);
         assert!(ui.get_hyper_dialog_open());
         assert_eq!(ui.get_hyper_index(), 1, "确认框打开期间下拉停在所选项");
@@ -2667,6 +2707,17 @@ mod hyper {
         assert!(row.show_status && row.ok && row.show_tap);
         assert_eq!(row.status, "已启用");
         assert!(ui.get_binding_rows().iter().any(|r| r.key.as_str() == "✦←"));
+
+        // Esc 取消关闭：键、快捷键与转换记录都不变，下拉回到“大写锁定”。
+        app.select_hyper(0);
+        let (seq, bindings) = (app.model.seq, app.model.cfg.bindings.clone());
+        app.dismiss_hyper();
+        assert!(!ui.get_hyper_dialog_open());
+        assert_eq!(app.model.seq, seq, "取消不提交");
+        assert_eq!(app.model.cfg.hyper.key, Some(HyperKey::CapsLock));
+        assert_eq!(app.model.cfg.hyper.converted.len(), 16);
+        assert_eq!(app.model.cfg.bindings, bindings);
+        assert_eq!(ui.get_hyper_index(), 1);
 
         app.select_hyper(0);
         assert!(ui.get_hyper_dialog_open());

@@ -143,11 +143,8 @@ fn map(key: HyperKey) -> bool {
     let Some(existing) = read_mappings() else {
         return false;
     };
-    let (list, displaced) = hidmap::merged(&existing, ours(key));
-    if !write_record(Record {
-        ours: ours(key),
-        displaced,
-    }) {
+    let (list, record) = hidmap::merged(&existing, ours(key));
+    if !write_record(record) {
         return false;
     }
     if !write_mappings(&list) {
@@ -163,7 +160,7 @@ fn restore(r: Record) {
     let Some(existing) = read_mappings() else {
         return;
     };
-    let list = hidmap::restored(&existing, r.ours, r.displaced);
+    let list = hidmap::restored(&existing, r);
     if list == existing || write_mappings(&list) {
         remove_record();
     }
@@ -176,6 +173,7 @@ fn unmap(key: HyperKey) {
         .unwrap_or(Record {
             ours: ours(key),
             displaced: None,
+            kept: false,
         });
     restore(r);
     log::info!("hyper: 已撤掉 {} 的映射", key.name());
@@ -371,10 +369,12 @@ unsafe extern "C-unwind" fn on_tap(
 ) -> *mut CGEvent {
     let pass = event.as_ptr();
     if kind == CGEventType::TapDisabledByTimeout || kind == CGEventType::TapDisabledByUserInput {
-        let tap = HYPER.with_borrow(|h| {
-            h.as_ref()
-                .filter(|h| !h.yielded)
-                .and_then(|h| h.tap.as_ref().map(|(t, _)| t.clone()))
+        // 停用期间 Hyper 键的抬起会绕过拦截：结束这次按住，免得之后打字都被当成 ✦ 组合。
+        let tap = HYPER.with_borrow_mut(|h| {
+            h.as_mut().filter(|h| !h.yielded).and_then(|h| {
+                h.state.release_unseen();
+                h.tap.as_ref().map(|(t, _)| t.clone())
+            })
         });
         if let Some(tap) = tap {
             CGEvent::tap_enable(&tap, true);
