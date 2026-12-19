@@ -1,0 +1,57 @@
+// Hyper Key 的确认框（窗口内的浮层）：开启时问是否把布局快捷键一键换成 ✦，关闭时问是否换回。
+// 两个按钮都会保存所选的键，区别只在转换（换回）与否，所以 Esc 等同第二个按钮、回车等同第一个按钮。
+// 文字随界面语言由程序下发。正文里有 ✦，所以指定 Theme.symbol-font；按钮不能指定字体，按钮文字里没有 ✦。
+import { Button } from "std-widgets.slint";
+import { Theme } from "widgets.slint";
+
+export struct HyperDialogData {
+    title: string,
+    text: string,
+    // 第一个按钮（转换 / 换回）与第二个按钮（暂不转换 / 保持不变）的文字。
+    confirm: string,
+    cancel: string,
+}
+
+export component HyperDialog inherits Rectangle {
+    in property <HyperDialogData> data;
+    callback confirm();
+    callback cancel();
+    background: Theme.scrim;
+    TouchArea { }
+    // 打开时取得键盘焦点；卡片放在本元素内，焦点在按钮上时 Esc 与回车也会传到这里。
+    FocusScope {
+        init => { self.focus(); }
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.cancel();
+                return accept;
+            }
+            if (event.text == Key.Return) {
+                root.confirm();
+                return accept;
+            }
+            reject
+        }
+        Rectangle {
+            width: 460px;
+            height: box.preferred-height;
+            border-radius: 12px;
+            background: Theme.card;
+            drop-shadow-blur: 24px;
+            drop-shadow-color: #00000040;
+            box := VerticalLayout {
+                padding: 24px;
+                spacing: 8px;
+                Text { text: root.data.title; font-size: 17px; font-weight: 600; }
+                Text { text: root.data.text; font-family: Theme.symbol-font; font-size: 13px; wrap: word-wrap; }
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 8px;
+                    padding-top: 8px;
+                    Button { text: root.data.cancel; clicked => { root.cancel(); } }
+                    Button { text: root.data.confirm; primary: true; clicked => { root.confirm(); } }
+                }
+            }
+        }
+    }
+}

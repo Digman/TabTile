@@ -19,6 +19,7 @@ use tabtile_core::app_info::{REPO_URL, releases_url};
 use tabtile_core::binding::{BindingTarget, binding, set_binding_localized as set_binding};
 use tabtile_core::config::{Config, Language, to_json_string};
 use tabtile_core::custom::{CustomSize, TargetDisplay};
+use tabtile_core::hyper::{HyperKey, TapAction};
 use tabtile_core::i18n::{self, Label, Lang};
 use tabtile_core::layout::RepeatMode;
 use tabtile_core::switcher::{AppScope, OverlayPosition};
@@ -35,6 +36,10 @@ use model::{
     filter_rows, format_number, import_preview, layout_hint, on_hello, options, preview,
     set_browser_tabs, set_exception_hide, set_exception_mode, set_field, set_gap, set_group_by_app,
     set_show_delay, set_show_hints, size_hint, validate_custom,
+};
+use model::{
+    HyperChange, convert_prompt, disable_hyper, enable_hyper, hyper_change, hyper_choice_label,
+    hyper_choices, hyper_desc, hyper_status_reason, hyper_status_text, kept_notice, set_hyper_tap,
 };
 use model::{
     add_hover_ignored, adjacent_rows, delete_hover_ignored, display_boxes, display_rows, drag_hint,
@@ -70,6 +75,8 @@ struct App {
     apps: Vec<AppInfo>,
     /// 等待确认的导入。
     import: Option<(String, ImportPreview)>,
+    /// 等待确认框回答的 Hyper Key 改动（`AskConvert` 或 `AskRevert`）；有值时确认框打开。
+    hyper_ask: Option<HyperChange>,
     /// 最近的编辑框输入，语言变化时据此刷新即时解释。
     preview_form: CustomForm,
     /// 间隙与显示延迟输入框的回写状态（只在配置里的值变化时回写，不覆盖正在输入的文字）。
@@ -143,6 +150,7 @@ impl App {
             pick_for: Table::Exceptions,
             apps: Vec::new(),
             import: None,
+            hyper_ask: None,
             preview_form: CustomForm::default(),
             gap_text: RefCell::default(),
             drag_error: String::new(),
@@ -246,6 +254,47 @@ impl App {
         }
         if let Some(ui) = self.ui.upgrade() {
             self.refresh(&ui);
+        }
+    }
+
+    /// 在 Hyper Key 下拉里改选了第 `i` 项：直接保存，或先打开转换 / 换回确认框。
+    fn select_hyper(&mut self, i: i32) {
+        let choices = hyper_choices(cfg!(windows));
+        let Some(&key) = usize::try_from(i).ok().and_then(|i| choices.get(i)) else {
+            return;
+        };
+        match hyper_change(&self.model.cfg, key) {
+            HyperChange::Set(Some(k)) => self.edit(move |c| enable_hyper(c, k, None)),
+            HyperChange::Set(None) => self.edit(|c| disable_hyper(c, false)),
+            ask => {
+                self.hyper_ask = Some(ask);
+                if let Some(ui) = self.ui.upgrade() {
+                    self.refresh(&ui);
+                }
+            }
+        }
+    }
+
+    /// 回答 Hyper Key 确认框：`yes` 为第一个按钮（全部转换 / 换回）。两种回答都保存所选的键；转换成功后
+    /// 把因撞车保留原样的几项放进状态栏提示。
+    fn answer_hyper(&mut self, yes: bool) {
+        match self.hyper_ask.take() {
+            Some(HyperChange::AskConvert { key, plan }) => {
+                let notice = yes
+                    .then(|| kept_notice(&plan, &self.model.cfg, self.model.lang))
+                    .flatten();
+                let seq = self.model.seq;
+                self.edit(move |c| enable_hyper(c, key, yes.then_some(&plan)));
+                // 提交成功时序号前进（同时清空了状态栏提示），这时再放上保留项的提示；失败时保留失败原因。
+                if self.model.seq != seq && notice.is_some() {
+                    self.model.notice = notice;
+                    if let Some(ui) = self.ui.upgrade() {
+                        self.refresh(&ui);
+                    }
+                }
+            }
+            Some(HyperChange::AskRevert) => self.edit(move |c| disable_hyper(c, yes)),
+            Some(HyperChange::Set(_)) | None => {}
         }
     }
 
@@ -551,6 +600,7 @@ impl App {
         let page = state.update.available.as_ref().filter(|_| update_on);
         ui.set_update_page(page.map_or_else(String::new, |a| a.page.clone()).into());
         ui.set_mac(mac);
+        self.refresh_hyper(ui, state.hyper, windows);
         let conflicts = m.conflicts();
         let rows = filter_rows(
             &binding_rows(&m.cfg, conflicts, mac, m.lang),
@@ -675,6 +725,75 @@ impl App {
             .collect();
         ui.set_hover_ignored_rows(ModelRc::new(VecModel::from(hover_ignored)));
         ui.set_config_path(state.config_path.clone().into());
+    }
+
+    /// 布局快捷键页顶部的 Hyper Key 设置组与确认框。确认框打开期间下拉显示正在询问的选择，不被刷新弹回原值。
+    fn refresh_hyper(
+        &self,
+        ui: &AppWindow,
+        status: tabtile_core::hyper::HyperStatus,
+        windows: bool,
+    ) {
+        let m = &self.model;
+        let texts = |labels: Vec<Label>| {
+            labels
+                .iter()
+                .map(|l| slint::SharedString::from(l.text(m.lang)))
+                .collect::<Vec<_>>()
+        };
+        let choices = hyper_choices(windows);
+        let labels = choices
+            .iter()
+            .map(|&k| hyper_choice_label(k, windows))
+            .collect();
+        if let Some(model) = sync_rows(&ui.get_hyper_choices(), texts(labels)) {
+            ui.set_hyper_choices(model);
+        }
+        let shown = match &self.hyper_ask {
+            Some(HyperChange::AskConvert { key, .. }) => Some(*key),
+            Some(HyperChange::AskRevert) => None,
+            Some(HyperChange::Set(_)) | None => m.cfg.hyper.key,
+        };
+        let index = choices.iter().position(|&k| k == shown).unwrap_or(0);
+        ui.set_hyper_index(i32::try_from(index).unwrap_or(0));
+        let (badge, ok) = hyper_status_text(status, m.lang);
+        ui.set_hyper(HyperRow {
+            label: i18n::HYPER_KEY.text(m.lang).into(),
+            desc: hyper_desc(m.cfg.hyper.key, windows, m.lang).into(),
+            show_status: m.cfg.hyper.key.is_some(),
+            status_label: i18n::HYPER_STATUS.text(m.lang).into(),
+            status: badge.into(),
+            ok,
+            reason: hyper_status_reason(status, m.lang).into(),
+            show_tap: m.cfg.hyper.key == Some(HyperKey::CapsLock),
+            tap_label: i18n::HYPER_TAP.text(m.lang).into(),
+        });
+        let taps = texts(vec![i18n::HYPER_TAP_CAPS, i18n::HYPER_TAP_NOTHING]);
+        if let Some(model) = sync_rows(&ui.get_hyper_tap_choices(), taps) {
+            ui.set_hyper_tap_choices(model);
+        }
+        ui.set_hyper_tap_index(i32::from(m.cfg.hyper.tap == TapAction::Nothing));
+        ui.set_hyper_dialog_open(self.hyper_ask.is_some());
+        if let Some(ask) = &self.hyper_ask {
+            let (text, confirm, cancel) = match ask {
+                HyperChange::AskConvert { plan, .. } => (
+                    convert_prompt(plan, &m.cfg, !windows, m.lang),
+                    i18n::HYPER_CONVERT_ALL,
+                    i18n::HYPER_CONVERT_SKIP,
+                ),
+                HyperChange::AskRevert | HyperChange::Set(_) => (
+                    i18n::HYPER_REVERT_PROMPT.text(m.lang).to_owned(),
+                    i18n::HYPER_REVERT,
+                    i18n::HYPER_KEEP,
+                ),
+            };
+            ui.set_hyper_dialog(HyperDialogData {
+                title: i18n::HYPER_KEY.text(m.lang).into(),
+                text: text.into(),
+                confirm: confirm.text(m.lang).into(),
+                cancel: cancel.text(m.lang).into(),
+            });
+        }
     }
 
     /// 切换器页：标签、当前套的组合键与各项、全局设置。当前套超出范围（删除后）时退到最后一套。
@@ -1204,6 +1323,17 @@ fn main() -> Result<(), slint::PlatformError> {
         })
     });
     ui.on_drag_enabled_toggled(|on| with_app(|a| a.edit(|c| set_drag_enabled(c, on))));
+    ui.on_hyper_selected(|i| with_app(|a| a.select_hyper(i)));
+    ui.on_hyper_tap_selected(|i| {
+        let tap = if i == 0 {
+            TapAction::CapsLock
+        } else {
+            TapAction::Nothing
+        };
+        with_app(|a| a.edit(move |c| set_hyper_tap(c, tap)));
+    });
+    ui.on_hyper_dialog_confirm(|| with_app(|a| a.answer_hyper(true)));
+    ui.on_hyper_dialog_cancel(|| with_app(|a| a.answer_hyper(false)));
     ui.on_hover_toggled(|which, on| {
         with_app(|a| {
             let which = usize::try_from(which).unwrap_or(usize::MAX);

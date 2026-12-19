@@ -13,6 +13,7 @@ TabTile arranges windows with keyboard shortcuts and switches between individual
 - **Switch browser tabs too.** Press the "current app" switcher shortcut (⌘\` on macOS, Win+\` on Windows) in a browser to list the tabs of all its windows, then switch to a tab or close it with W; press ←/→ to jump between windows. Works with Chrome, Edge, and Safari on macOS and with Chrome and Edge on Windows, including the vertical tab strips of Chrome and Edge. Each switcher shortcut has its own **Show browser tabs** setting, on by default.
 - **38 layout actions.** Halves, corners, thirds, fourths, sixths, maximize, center, grow and shrink, and move to an edge. For halves and corners, pressing the same shortcut again cycles the size through ½, ⅔, and ⅓; thirds and fourths step through positions.
 - **Send a window to any display.** Besides moving to the next or previous display, you can set a shortcut for "Move to Display N" to move the current window to that display, keeping its relative position and size. The Displays page in settings draws your displays as they are arranged and numbers them left to right, then top to bottom; while that page is open, each screen shows its number in large type in the top-left corner. These shortcuts are unassigned by default.
+- **Hyper Key.** Turn a key you rarely use, such as Caps Lock, into ⌃⌥⇧⌘ (Ctrl+Alt+Shift+Win on Windows) while you hold it. Shortcuts show it as ✦. When you turn it on, TabTile can change your layout shortcuts to ✦ plus their current key in one step, and change them back when you turn it off. Off by default. See [Hyper Key](#hyper-key).
 - **Move and resize with the mouse.** Hold the modifier keys and move the mouse to move or resize the window under the pointer, without clicking.
 - **Focus follows the mouse.** Optionally, the window under the resting pointer comes to the front and takes focus, with conditions such as "only when moving to another display". Off by default.
 - **Ready to use.** Sensible default shortcuts, a setup guide on first launch, and an English or Simplified Chinese interface.
@@ -69,6 +70,20 @@ Known limitations:
 - When a window has more tabs than its tab strip can show, the browser only exposes the visible tabs. If the current tab is among them, the list lacks the hidden tabs without a notice; otherwise that window counts as unreadable and a notice is shown.
 - Pinned tabs are not recognized. W tries to close them like any other tab; if the browser shows no close button on a pinned tab, TabTile reports that it couldn’t close the tab.
 - On macOS, tabs of windows on other desktops cannot be read, so those windows are not in the tab list.
+
+## Hyper Key
+
+Choose the key at the top of **Layout shortcuts** in Settings. Hold it and press another key to press that key with ⌃⌥⇧⌘ (Ctrl+Alt+Shift+Win on Windows). Combinations that TabTile uses run its actions; the rest go to the app in front. When Caps Lock is the Hyper Key, tapping it alone can keep its usual job (on macOS this includes switching input sources with Caps Lock), or do nothing.
+
+On macOS, TabTile remaps the key in the system key-remapping table and restores it when you turn Hyper Key off or quit TabTile. While an app from **App exceptions** (such as a virtual machine or remote desktop) is in front, Hyper Key steps aside and the key works as usual.
+
+Known limitations:
+
+- On macOS, Hyper Key doesn't work while a password field or another secure text field has focus.
+- If two apps use the same key as their Hyper Key, only one of them works.
+- If TabTile quits unexpectedly on macOS, the key stays remapped until TabTile starts again.
+- On Windows, the system reserves some four-modifier combinations. ✦ combinations that TabTile doesn't use, such as ✦W and ✦X, may open apps through these system shortcuts.
+- A key you press before releasing the Hyper Key counts as a ✦ combination.
 
 ## Uninstall and local data
 

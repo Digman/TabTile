@@ -7,7 +7,8 @@ import { GeneralPage } from "general.slint";
 import { PermissionsPage } from "permissions.slint";
 import { AboutPage } from "about.slint";
 import { ShortcutRow } from "shortcut_field.slint";
-import { BindingsPage } from "bindings.slint";
+import { BindingsPage, HyperRow } from "bindings.slint";
+import { HyperDialog, HyperDialogData } from "hyper_dialog.slint";
 import { CustomPage, CustomDialog, CustomFormData } from "custom.slint";
 import { SwitcherPage, FieldRow, SetTabData } from "switcher.slint";
 import { AppPicker, AppRow } from "app_picker.slint";
@@ -15,7 +16,7 @@ import { ExceptionsPage } from "exceptions.slint";
 import { DisplaysPage, DisplayBox, DisplayRow } from "displays.slint";
 import { TransferPage, ImportDialog } from "transfer.slint";
 
-export { ShortcutRow, CustomFormData, FieldRow, AppRow, SetTabData }
+export { ShortcutRow, CustomFormData, FieldRow, AppRow, SetTabData, HyperRow, HyperDialogData }
 
 // 退出确认（窗口内的浮层）：点侧栏“退出 TabTile”后先问一次，避免误点。回车确认、Esc 取消。
 component QuitDialog inherits Rectangle {
@@ -95,7 +96,7 @@ export component AppWindow inherits Window {
     // 背景页面可以操作：没有等待确认的请求，也没有打开的弹层（弹层只拦截指针，键盘焦点仍能到背景控件）。
     property <bool> editable: !root.waiting && !root.modal;
     // 有弹层打开：背后的页面与侧栏都不可用，Tab 焦点只在弹层内循环。
-    property <bool> modal: root.custom-dialog || root.picker-open || root.import-open || root.quit-open;
+    property <bool> modal: root.custom-dialog || root.picker-open || root.import-open || root.quit-open || root.hyper-dialog-open;
 
     in-out property <bool> login-on;
     in property <string> login-note;
@@ -115,6 +116,19 @@ export component AppWindow inherits Window {
     in property <string> update-status;
     in property <string> update-page;
     in property <[ShortcutRow]> binding-rows;
+    // 布局快捷键页顶部的 Hyper Key 设置组。
+    in property <HyperRow> hyper;
+    in property <[string]> hyper-choices;
+    in-out property <int> hyper-index;
+    in property <[string]> hyper-tap-choices;
+    in-out property <int> hyper-tap-index;
+    callback hyper-selected(int);
+    callback hyper-tap-selected(int);
+    // Hyper Key 的转换 / 换回确认框。
+    in property <bool> hyper-dialog-open;
+    in property <HyperDialogData> hyper-dialog;
+    callback hyper-dialog-confirm();
+    callback hyper-dialog-cancel();
     // 布局动作的全部类别（布局快捷键页的类别索引）。
     in property <[string]> binding-categories;
     // 每个类别的动作数，与 binding-categories 一一对应。
@@ -455,6 +469,13 @@ export component AppWindow inherits Window {
                         if root.ready && root.page == 3: BindingsPage {
                             rows: root.binding-rows;
                             enabled: root.editable;
+                            hyper: root.hyper;
+                            hyper-choices: root.hyper-choices;
+                            hyper-index <=> root.hyper-index;
+                            hyper-tap-choices: root.hyper-tap-choices;
+                            hyper-tap-index <=> root.hyper-tap-index;
+                            hyper-selected(i) => { root.hyper-selected(i); }
+                            hyper-tap-selected(i) => { root.hyper-tap-selected(i); }
                             query <=> root.bindings-query;
                             categories: root.binding-categories;
                             category-counts: root.binding-category-counts;
@@ -593,6 +614,11 @@ export component AppWindow inherits Window {
         warnings: root.import-warnings;
         confirm => { root.import-confirm(); }
         cancel => { root.import-cancel(); }
+    }
+    if root.hyper-dialog-open && root.fatal == "": HyperDialog {
+        data: root.hyper-dialog;
+        confirm => { root.hyper-dialog-confirm(); }
+        cancel => { root.hyper-dialog-cancel(); }
     }
     if root.quit-open && root.fatal == "": QuitDialog {
         confirm => {

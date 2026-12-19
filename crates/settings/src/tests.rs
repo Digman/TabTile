@@ -2464,3 +2464,254 @@ fn refresh_keeps_measured_custom_offsets() {
     app.on_msg(state());
     assert_eq!(ui.get_custom_offsets().row_data(3), Some(measured));
 }
+
+/// Hyper Key 设置：选项变化的分流、开启与关闭、✦ 显示、状态文字与转换提示。夹具一律用 macOS 默认绑定，
+/// 不随运行平台变化（两个平台默认的转换数不同）。
+mod hyper {
+    use super::*;
+    use tabtile_core::config::default_bindings;
+    use tabtile_core::hyper::{ConvertPlan, HyperKey, HyperStatus, plan_convert};
+    use tabtile_core::shortcut::Shortcut;
+
+    use crate::model::{
+        HyperChange, convert_prompt, disable_hyper, enable_hyper, hyper_change,
+        hyper_status_reason, hyper_status_text, kept_notice,
+    };
+
+    fn sc(s: &str) -> Shortcut {
+        s.parse().unwrap()
+    }
+
+    // 确认框用的是 std-widgets 的按钮，不能指定字体，而界面字体里没有 ✦，写进按钮会显示成方块。
+    #[test]
+    fn dialog_buttons_carry_no_glyph() {
+        for lang in [Lang::Zh, Lang::En] {
+            for label in [
+                i18n::HYPER_CONVERT_ALL,
+                i18n::HYPER_CONVERT_SKIP,
+                i18n::HYPER_REVERT,
+                i18n::HYPER_KEEP,
+            ] {
+                let text = label.text(lang);
+                assert!(!text.contains('✦'), "{text}");
+            }
+        }
+    }
+
+    fn mac_cfg() -> Config {
+        Config {
+            bindings: default_bindings(false),
+            ..Default::default()
+        }
+    }
+
+    fn plan_of(change: HyperChange) -> ConvertPlan {
+        match change {
+            HyperChange::AskConvert { plan, .. } => plan,
+            other => panic!("应为 AskConvert：{other:?}"),
+        }
+    }
+
+    /// 从关闭改成某个键：有可转换的快捷键时先问，没有时直接设置。
+    #[test]
+    fn hyper_change_asks_convert_only_when_something_converts() {
+        let cfg = mac_cfg();
+        let plan = plan_of(hyper_change(&cfg, Some(HyperKey::CapsLock)));
+        assert_eq!(plan.changes.len(), 16);
+
+        let mut empty = mac_cfg();
+        empty.bindings.values_mut().for_each(|v| *v = None);
+        assert_eq!(
+            hyper_change(&empty, Some(HyperKey::CapsLock)),
+            HyperChange::Set(Some(HyperKey::CapsLock))
+        );
+    }
+
+    /// 已开启时换键直接设置；关闭时有转换记录才问是否换回。
+    #[test]
+    fn hyper_change_between_keys_and_off() {
+        let mut cfg = mac_cfg();
+        let plan = plan_convert(&cfg);
+        enable_hyper(&mut cfg, HyperKey::CapsLock, Some(&plan)).unwrap();
+        assert_eq!(
+            hyper_change(&cfg, Some(HyperKey::RightCmd)),
+            HyperChange::Set(Some(HyperKey::RightCmd))
+        );
+        assert_eq!(hyper_change(&cfg, None), HyperChange::AskRevert);
+
+        cfg.hyper.converted.clear();
+        assert_eq!(hyper_change(&cfg, None), HyperChange::Set(None));
+    }
+
+    /// 开启时一次写入键与转换；关闭时选“换回”恢复原快捷键，选“保持不变”只清空记录。
+    #[test]
+    fn enable_and_disable_round_trip() {
+        let hyper_left = Some(sc("ctrl+alt+shift+cmd+left"));
+        let mut cfg = mac_cfg();
+        let plan = plan_convert(&cfg);
+        enable_hyper(&mut cfg, HyperKey::CapsLock, Some(&plan)).unwrap();
+        assert_eq!(cfg.hyper.key, Some(HyperKey::CapsLock));
+        assert_eq!(cfg.bindings[&Action::LeftHalf], hyper_left);
+        assert_eq!(cfg.hyper.converted.len(), 16);
+
+        let mut kept = cfg.clone();
+        disable_hyper(&mut cfg, true).unwrap();
+        assert_eq!(cfg.bindings, default_bindings(false));
+        assert_eq!(cfg.hyper.key, None);
+        assert!(cfg.hyper.converted.is_empty());
+
+        disable_hyper(&mut kept, false).unwrap();
+        assert_eq!(kept.bindings[&Action::LeftHalf], hyper_left);
+        assert_eq!(kept.hyper.key, None);
+        assert!(kept.hyper.converted.is_empty());
+    }
+
+    /// 只在 Hyper Key 开启时把四修饰键快捷键显示成 ✦。
+    #[test]
+    fn rows_show_glyph_only_when_hyper_on() {
+        let mut cfg = mac_cfg();
+        cfg.bindings
+            .insert(Action::LeftHalf, Some(sc("ctrl+alt+shift+cmd+left")));
+        let left = |cfg: &Config| {
+            model::binding_rows(cfg, &[], true, Lang::Zh)
+                .into_iter()
+                .find(|r| r.target == BindingTarget::Action(Action::LeftHalf))
+                .unwrap()
+        };
+        let off = left(&cfg);
+        assert_eq!(off.key, "⌃⌥⇧⌘←");
+
+        cfg.hyper.key = Some(HyperKey::CapsLock);
+        let on = left(&cfg);
+        assert_eq!(on.key, "✦←");
+        assert_eq!(on.keys, ["✦", "←"]);
+    }
+
+    /// 状态标记只写已启用 / 未生效（决定颜色），未生效的原因单独给出、显示在状态行下方。
+    #[test]
+    fn status_text_and_ok_flag() {
+        assert_eq!(
+            hyper_status_text(HyperStatus::Active, Lang::Zh),
+            ("已启用".to_owned(), true)
+        );
+        assert_eq!(hyper_status_reason(HyperStatus::Active, Lang::Zh), "");
+        assert_eq!(
+            hyper_status_text(HyperStatus::MappingLost, Lang::Zh),
+            ("未生效".to_owned(), false)
+        );
+        let reason = hyper_status_reason(HyperStatus::MappingLost, Lang::Zh);
+        assert!(reason.starts_with("键位映射被其他软件改掉"), "{reason}");
+    }
+
+    /// 界面接线：从关闭选大写锁定弹出转换框（下拉停在所选项），选“全部转换”只提交一次并在状态栏列出保留项，
+    /// 列表显示 ✦、出现状态与“单独按下”两行；改回关闭弹出换回框，选“换回”恢复原快捷键。
+    #[test]
+    fn dialog_flow_converts_and_reverts() {
+        use i_slint_backend_testing::ElementHandle;
+        i_slint_backend_testing::init_no_event_loop();
+        let ui = zh_window();
+        let endpoint = tabtile_ipc::endpoint_for(Path::new(&format!(
+            "settings-hyper-test-{}",
+            std::process::id()
+        )));
+        let listener = tabtile_ipc::listen(&endpoint).unwrap();
+        let conn = conn::start(&endpoint, |_| {}, || {}).unwrap();
+        let _peer = listener.accept().unwrap();
+        let mut app = App::new(&ui, conn, Lang::Zh);
+        app.on_msg(ServerMsg::Hello {
+            protocol: tabtile_ipc::PROTOCOL,
+        });
+        app.on_msg(ServerMsg::State {
+            ack: None,
+            state: Box::new(tabtile_ipc::State {
+                lang: Lang::Zh,
+                config: tabtile_core::config::to_value(&mac_cfg()),
+                conflicts: vec![],
+                paused: false,
+                accessibility: Some(true),
+                screen_capture: Some(true),
+                login_item: LoginState::Off,
+                version: String::new(),
+                config_path: String::new(),
+                app_names: Default::default(),
+                config_notice: None,
+                update: Default::default(),
+                displays: Vec::new(),
+                hyper: HyperStatus::Active,
+            }),
+        });
+        assert_eq!(ui.get_hyper_index(), 0);
+        assert!(!ui.get_hyper().show_status);
+        assert!(!ui.get_hyper_dialog_open());
+
+        app.select_hyper(1);
+        assert!(ui.get_hyper_dialog_open());
+        assert_eq!(ui.get_hyper_index(), 1, "确认框打开期间下拉停在所选项");
+        assert!(ui.get_hyper_dialog().text.contains("16"));
+        assert_eq!(
+            ElementHandle::find_by_accessible_label(&ui, "全部转换").count(),
+            1
+        );
+        let seq = app.model.seq;
+        app.answer_hyper(true);
+        assert!(!ui.get_hyper_dialog_open());
+        assert_eq!(app.model.seq, seq + 1, "设键与转换只提交一次");
+        assert_eq!(app.model.cfg.hyper.key, Some(HyperKey::CapsLock));
+        assert_eq!(app.model.cfg.hyper.converted.len(), 16);
+        let notice = app.model.notice.clone().unwrap();
+        assert!(
+            notice.contains(Action::NextDisplay.label(Lang::Zh)),
+            "{notice}"
+        );
+        let row = ui.get_hyper();
+        assert!(row.show_status && row.ok && row.show_tap);
+        assert_eq!(row.status, "已启用");
+        assert!(ui.get_binding_rows().iter().any(|r| r.key.as_str() == "✦←"));
+
+        app.select_hyper(0);
+        assert!(ui.get_hyper_dialog_open());
+        assert_eq!(ui.get_hyper_index(), 0);
+        assert_eq!(
+            ElementHandle::find_by_accessible_label(&ui, "换回").count(),
+            1
+        );
+        assert_eq!(
+            ElementHandle::find_by_accessible_label(&ui, "保持不变").count(),
+            1
+        );
+        app.answer_hyper(true);
+        assert!(!ui.get_hyper_dialog_open());
+        assert_eq!(app.model.cfg.hyper.key, None);
+        assert_eq!(app.model.cfg.bindings, default_bindings(false));
+        assert!(!ui.get_hyper().show_tap);
+    }
+
+    /// 转换提示写明转换数、保留数和保留项名称；没有保留项时不提撞车，也没有转换后的提示。
+    #[test]
+    fn convert_prompt_lists_kept() {
+        let cfg = mac_cfg();
+        let plan = plan_convert(&cfg);
+        let prompt = convert_prompt(&plan, &cfg, true, Lang::Zh);
+        assert!(prompt.contains("16"), "{prompt}");
+        assert!(prompt.contains('2'), "{prompt}");
+        assert!(
+            prompt.contains(Action::NextDisplay.label(Lang::Zh)),
+            "{prompt}"
+        );
+        assert!(prompt.contains("⌃⌥⌘→"), "{prompt}");
+        let notice = kept_notice(&plan, &cfg, Lang::Zh).unwrap();
+        assert!(
+            notice.contains(Action::PreviousDisplay.label(Lang::Zh)),
+            "{notice}"
+        );
+
+        let mut clear = mac_cfg();
+        clear.bindings.insert(Action::NextDisplay, None);
+        clear.bindings.insert(Action::PreviousDisplay, None);
+        let plan = plan_convert(&clear);
+        assert!(plan.kept.is_empty());
+        let prompt = convert_prompt(&plan, &clear, true, Lang::Zh);
+        assert!(!prompt.contains("撞上"), "{prompt}");
+        assert_eq!(kept_notice(&plan, &clear, Lang::Zh), None);
+    }
+}

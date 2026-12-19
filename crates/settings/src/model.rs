@@ -5,13 +5,16 @@
 
 use std::path::Path;
 use tabtile_core::action::{Action, Category, Command};
-use tabtile_core::binding::{BindingTarget, binding};
+use tabtile_core::binding::{BindingTarget, binding, target_name};
 
 use tabtile_core::config::{Config, LoadSource, parse, to_value};
 use tabtile_core::custom::{CustomSize, Position, TargetDisplay};
 use tabtile_core::drag::{DragKind, drag_warning_label, validate_drag_modifiers};
 use tabtile_core::geometry::{Display, Rect};
 use tabtile_core::hover_focus::{DELAYS_MS, PauseKey};
+use tabtile_core::hyper::{
+    ConvertPlan, HyperKey, HyperStatus, TapAction, apply_convert, plan_convert, revert_convert,
+};
 use tabtile_core::i18n::{self, Label, Lang};
 use tabtile_core::layout::{LayoutInput, Outcome, compute};
 use tabtile_core::shortcut::{Mods, Shortcut};
@@ -299,7 +302,7 @@ pub struct BindingRow {
     pub target: BindingTarget,
 }
 
-/// 一行的组合文字、键帽与冲突原因。
+/// 一行的组合文字、键帽与冲突原因；Hyper Key 开启时四修饰键组合显示为 ✦。
 fn row(
     cfg: &Config,
     conflicts: &[ConflictInfo],
@@ -308,11 +311,12 @@ fn row(
     target: BindingTarget,
 ) -> (String, Vec<String>, String) {
     let sc = binding(cfg, target);
+    let hyper = cfg.hyper.key.is_some();
     let key = sc.map_or_else(
         || i18n::UNASSIGNED.text(lang).to_owned(),
-        |sc| sc.label(mac),
+        |sc| sc.label_as(mac, hyper),
     );
-    let keys = sc.map(|sc| sc.keycaps(mac)).unwrap_or_default();
+    let keys = sc.map(|sc| sc.keycaps_as(mac, hyper)).unwrap_or_default();
     let conflict = conflicts
         .iter()
         .find(|c| c.target == target)
@@ -403,6 +407,154 @@ pub fn custom_rows(
             }
         })
         .collect()
+}
+
+/// Hyper Key 下拉的选项：首项 `None` 为关闭，其余为本平台可选的键。
+pub fn hyper_choices(windows: bool) -> Vec<Option<HyperKey>> {
+    std::iter::once(None)
+        .chain(HyperKey::choices(windows).iter().copied().map(Some))
+        .collect()
+}
+
+/// 下拉选项的显示名；右 ⌃ 在 Windows 写作“右 Ctrl”。
+pub fn hyper_choice_label(key: Option<HyperKey>, windows: bool) -> Label {
+    match key {
+        None => i18n::HYPER_OFF,
+        Some(HyperKey::CapsLock) => i18n::HYPER_CAPS,
+        Some(HyperKey::RightCmd) => i18n::HYPER_RCMD,
+        Some(HyperKey::RightAlt) => i18n::HYPER_RALT,
+        Some(HyperKey::RightCtrl) if windows => i18n::HYPER_RCTRL_WIN,
+        Some(HyperKey::RightCtrl) => i18n::HYPER_RCTRL_MAC,
+    }
+}
+
+/// Hyper Key 下拉下方的说明：选了键时写明它发送的组合与 ✦ 显示，关闭时说明用途。
+pub fn hyper_desc(key: Option<HyperKey>, windows: bool, lang: Lang) -> String {
+    let mods = if windows {
+        "Ctrl+Alt+Shift+Win"
+    } else {
+        "⌃⌥⇧⌘"
+    };
+    match key {
+        Some(_) => lang.hyper_desc(hyper_choice_label(key, windows).text(lang), mods),
+        None => lang.hyper_off_desc(mods),
+    }
+}
+
+/// 在下拉里改选 Hyper Key 后要做的事。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HyperChange {
+    /// 直接写入：换键、没有可转换的快捷键，或关闭时没有转换记录。
+    Set(Option<HyperKey>),
+    /// 从关闭改成 `key`：先问是否按 `plan` 把布局快捷键换成 ✦。
+    AskConvert { key: HyperKey, plan: ConvertPlan },
+    /// 从开启改成关闭且有转换记录：先问是否换回。
+    AskRevert,
+}
+
+/// 判断改选为 `key` 时直接写入还是先弹确认框。
+pub fn hyper_change(cfg: &Config, key: Option<HyperKey>) -> HyperChange {
+    match (cfg.hyper.key, key) {
+        (None, Some(k)) => {
+            let plan = plan_convert(cfg);
+            if plan.changes.is_empty() {
+                HyperChange::Set(key)
+            } else {
+                HyperChange::AskConvert { key: k, plan }
+            }
+        }
+        (Some(_), None) if !cfg.hyper.converted.is_empty() => HyperChange::AskRevert,
+        _ => HyperChange::Set(key),
+    }
+}
+
+/// 开启或换成 `key`；`plan` 为要一并应用的一键转换，与设键在同一次修改里提交。
+pub fn enable_hyper(
+    cfg: &mut Config,
+    key: HyperKey,
+    plan: Option<&ConvertPlan>,
+) -> Result<(), Label> {
+    cfg.hyper.key = Some(key);
+    if let Some(plan) = plan {
+        apply_convert(cfg, plan);
+    }
+    Ok(())
+}
+
+/// 关闭 Hyper Key：`restore` 时按转换记录换回原快捷键，否则保留 ✦ 快捷键、只清空记录。
+pub fn disable_hyper(cfg: &mut Config, restore: bool) -> Result<(), Label> {
+    if restore {
+        revert_convert(cfg);
+    } else {
+        cfg.hyper.converted.clear();
+    }
+    cfg.hyper.key = None;
+    Ok(())
+}
+
+/// 设置单独按下 Hyper Key（大写锁定）时的动作。
+pub fn set_hyper_tap(cfg: &mut Config, tap: TapAction) -> Result<(), Label> {
+    cfg.hyper.tap = tap;
+    Ok(())
+}
+
+/// 状态标记的文字与是否正常：正常为“已启用”（成功色），否则为“未生效”（警示色），原因见
+/// `hyper_status_reason`。原因不放进标记：标记不换行，较长的原因在英文界面和窄窗口下会撑出卡片。
+pub fn hyper_status_text(status: HyperStatus, lang: Lang) -> (String, bool) {
+    let ok = status == HyperStatus::Active;
+    let label = if ok {
+        i18n::HYPER_ACTIVE
+    } else {
+        i18n::HYPER_INACTIVE
+    };
+    (label.text(lang).to_owned(), ok)
+}
+
+/// 未生效的原因，显示在状态行下方；已启用时为空，关闭（只在刚开启、主程序尚未回传新状态时出现）也为空。
+pub fn hyper_status_reason(status: HyperStatus, lang: Lang) -> &'static str {
+    match status {
+        HyperStatus::Active | HyperStatus::Off => "",
+        HyperStatus::NoAccessibility => i18n::HYPER_NO_AX.text(lang),
+        HyperStatus::Paused => i18n::HYPER_PAUSED.text(lang),
+        HyperStatus::MappingLost => i18n::HYPER_MAPPING_LOST.text(lang),
+        HyperStatus::HookUnavailable => i18n::HYPER_HOOK_DOWN.text(lang),
+    }
+}
+
+/// 开启时转换确认框的正文：先问转换数；有保留项时另起一行写保留数，以及各项名称与当前组合
+/// （`mac` 决定组合的写法）。
+pub fn convert_prompt(plan: &ConvertPlan, cfg: &Config, mac: bool, lang: Lang) -> String {
+    let ask = lang.hyper_convert_prompt(plan.changes.len());
+    if plan.kept.is_empty() {
+        return ask;
+    }
+    let kept = plan
+        .kept
+        .iter()
+        .map(|&t| {
+            let name = target_name(cfg, t, lang);
+            binding(cfg, t).map_or_else(
+                || name.clone(),
+                |sc| lang.hyper_kept_item(&name, &sc.label(mac)),
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(i18n::LIST_JOIN.text(lang));
+    format!("{ask}\n{}", lang.hyper_convert_kept(plan.kept.len(), &kept))
+}
+
+/// 转换后放进状态栏的提示：列出因撞车保留原样的快捷键名称；没有保留项时为 `None`。
+pub fn kept_notice(plan: &ConvertPlan, cfg: &Config, lang: Lang) -> Option<String> {
+    if plan.kept.is_empty() {
+        return None;
+    }
+    let names = plan
+        .kept
+        .iter()
+        .map(|&t| target_name(cfg, t, lang))
+        .collect::<Vec<_>>()
+        .join(i18n::LIST_JOIN.text(lang));
+    Some(lang.hyper_kept_notice(&names))
 }
 
 /// 显示器示意图里的一块：按全部显示器的包围盒平移到原点后、除以包围盒最长边归一化的位置与大小（0–1），

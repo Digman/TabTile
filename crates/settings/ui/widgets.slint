@@ -6,6 +6,9 @@ export global Theme {
     // 运行在 macOS 上：弹出菜单、导航选中态等按平台习惯取不同外观。
     out property <bool> mac: Platform.os == OperatingSystemType.macos;
     out property <color> accent: #2F7CF6;
+    // 含 ✦（Hyper Key 键帽）的字体：两个平台的界面字体都没有这个字形，Slint 也不会自动换用含它的字体，
+    // 显示 ✦ 的文字要指定这个字体。指定后其余字符仍按界面字体与中文字体依次回退。
+    out property <string> symbol-font: root.mac ? "Zapf Dingbats" : "Segoe UI Symbol";
     out property <color> danger: root.dark ? #FF453A : #D93025;
     out property <color> success: root.dark ? #30D158 : #34A853;
     out property <color> warning: root.dark ? #FF9F0A : #E8890C;
@@ -150,6 +153,8 @@ export component SettingRow inherits VerticalLayout {
     in property <image> icon;
     in property <string> note;
     in property <color> note-color: Palette.foreground.with-alpha(0.6);
+    // 说明的字体；说明里有 ✦ 时设为 Theme.symbol-font，空串为界面默认字体。
+    in property <string> note-font;
     in property <bool> first;
     if !root.first: Divider { }
     HorizontalLayout {
@@ -177,6 +182,7 @@ export component SettingRow inherits VerticalLayout {
             if root.note != "": Text {
                 text: root.note;
                 font-size: 12px;
+                font-family: root.note-font;
                 color: root.note-color;
                 wrap: word-wrap;
             }

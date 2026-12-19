@@ -42,6 +42,7 @@ export component KeyCaps inherits HorizontalLayout {
             drop-shadow-color: Palette.border;
             cap := Text {
                 text: k;
+                font-family: k == "✦" ? Theme.symbol-font : "";
                 font-size: 11px;
                 font-weight: 500;
                 horizontal-alignment: center;

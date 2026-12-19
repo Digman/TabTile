@@ -186,6 +186,29 @@ labels! {
     NO_TARGET => "目标不存在", "The shortcut target no longer exists";
     SET_REQUIRES_KEY => "切换器每套必须有组合键", "Each switcher set needs a shortcut";
     HYPER_NOT_FOR_SWITCHER => "切换器组合键不支持 Hyper Key", "Switcher shortcuts can't use the Hyper Key";
+    HYPER_KEY => "Hyper Key", "Hyper Key";
+    HYPER_OFF => "关闭", "Off";
+    HYPER_CAPS => "大写锁定", "Caps Lock";
+    HYPER_RCMD => "右 ⌘", "Right ⌘";
+    HYPER_RALT => "右 ⌥", "Right ⌥";
+    HYPER_RCTRL_MAC => "右 ⌃", "Right ⌃";
+    HYPER_RCTRL_WIN => "右 Ctrl", "Right Ctrl";
+    HYPER_STATUS => "状态", "Status";
+    HYPER_ACTIVE => "已启用", "Active";
+    HYPER_INACTIVE => "未生效", "Not active";
+    HYPER_NO_AX => "缺少辅助功能权限", "Accessibility permission is missing";
+    HYPER_PAUSED => "TabTile 已暂停", "TabTile is paused";
+    HYPER_MAPPING_LOST => "键位映射被其他软件改掉，重新选择 Hyper Key 即可恢复", "The key mapping was changed by another app. Select the Hyper Key again to restore it.";
+    HYPER_HOOK_DOWN => "键盘钩子未运行", "The keyboard hook isn't running";
+    HYPER_TAP => "单独按下", "Pressed alone";
+    HYPER_TAP_CAPS => "保留大写锁定功能", "Keep Caps Lock";
+    HYPER_TAP_NOTHING => "不执行任何操作", "Do nothing";
+    HYPER_CONVERT_ALL => "全部转换", "Convert all";
+    HYPER_CONVERT_SKIP => "暂不转换", "Not now";
+    HYPER_REVERT_PROMPT => "把 ✦ 快捷键换回开启前的样子？", "Change the ✦ shortcuts back to what they were before?";
+    HYPER_REVERT => "换回", "Change back";
+    HYPER_KEEP => "保持不变", "Keep as is";
+    LIST_JOIN => "、", ", ";
     OCCUPIED => "已被系统或其他程序占用", "Already in use by the system or another app";
     UNSUPPORTED_KEY => "不支持的按键", "Unsupported key";
     ELEVATED_WINDOW => "无法调整以管理员身份运行的窗口", "Cannot arrange a window running as administrator";
@@ -384,6 +407,12 @@ messages! {
     tab_window(n: usize) => "窗口 {n}", "Window {n}";
     tab_count(n: usize) => "{n} 个标签页", "{n} tabs";
     untitled_tab(n: usize) => "标签页 {n}", "Tab {n}";
+    hyper_desc(key: &str, mods: &str) => "{key} 发送 {mods}，在快捷键中显示为 ✦。", "{key} sends {mods}, shown as ✦ in shortcuts.";
+    hyper_off_desc(mods: &str) => "选一个不常用的键当 Hyper Key，按住它等于按住 {mods}。", "Pick a key you rarely use. Holding it acts as {mods}.";
+    hyper_convert_prompt(n: usize) => "把 {n} 个布局快捷键换成 ✦+原来的主键？", "Change {n} layout shortcuts to ✦ + their current key?";
+    hyper_convert_kept(m: usize, kept: &str) => "有 {m} 个会和别的快捷键撞上，保留原样：{kept}", "{m} would clash with other shortcuts and stay as they are: {kept}";
+    hyper_kept_item(name: &str, key: &str) => "{name}（{key}）", "{name} ({key})";
+    hyper_kept_notice(list: &str) => "以下快捷键和别的快捷键撞上，保留原样，可自行重录：{list}", "These shortcuts clash with others and were left as they are. You can re-record them: {list}";
 }
 
 impl Lang {
