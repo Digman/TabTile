@@ -157,6 +157,7 @@ fn language_switch_updates_rust_texts() {
         config_notice: None,
         update: Default::default(),
         displays: Vec::new(),
+        hyper: Default::default(),
     };
     app.on_msg(ServerMsg::State {
         ack: None,
@@ -283,6 +284,7 @@ fn server_state_fills_tabs_and_sidebar() {
         config_notice: None,
         update: Default::default(),
         displays: Vec::new(),
+        hyper: Default::default(),
     };
     app.on_msg(ServerMsg::State {
         ack: None,
@@ -574,6 +576,7 @@ fn display_rows_keep_focus_across_poll() {
         config_notice: None,
         update: Default::default(),
         displays: vec![display(0), display(1000), display(2000)],
+        hyper: Default::default(),
     };
     app.on_msg(ServerMsg::State {
         ack: None,
@@ -644,6 +647,7 @@ fn sidebar_display_count_is_recorded_shortcuts() {
             app_names: Default::default(),
             config_notice: None,
             update: Default::default(),
+            hyper: Default::default(),
             displays: vec![tabtile_ipc::DisplayInfo {
                 frame: tabtile_core::geometry::Rect {
                     x: 0,
@@ -706,6 +710,7 @@ fn display_page_toggles_numbers() {
         config_notice: None,
         update: Default::default(),
         displays: Vec::new(),
+        hyper: Default::default(),
     };
     app.borrow_mut().on_msg(ServerMsg::State {
         ack: None,
@@ -1415,6 +1420,7 @@ fn switcher_scope_keyboard_keeps_focus() {
         config_notice: None,
         update: Default::default(),
         displays: vec![],
+        hyper: Default::default(),
     };
     with_app(|a| {
         a.on_msg(ServerMsg::State {
@@ -2250,6 +2256,7 @@ fn server_state_fills_update_row() {
             }),
         },
         displays: Vec::new(),
+        hyper: Default::default(),
     };
     app.on_msg(ServerMsg::State {
         ack: None,
@@ -2309,6 +2316,7 @@ fn server_state_fills_hover_settings() {
             config_notice: None,
             update: Default::default(),
             displays: Vec::new(),
+            hyper: Default::default(),
         }),
     });
     assert!(ui.get_hover_enabled());
@@ -2363,6 +2371,7 @@ fn server_state_fills_custom_index() {
             config_notice: None,
             update: Default::default(),
             displays: Vec::new(),
+            hyper: Default::default(),
         }),
     });
     let titles: Vec<String> = ui
@@ -2442,6 +2451,7 @@ fn refresh_keeps_measured_custom_offsets() {
             config_notice: None,
             update: Default::default(),
             displays: Vec::new(),
+            hyper: Default::default(),
         }),
     };
     app.on_msg(state());

@@ -497,9 +497,18 @@ impl Handler for AppHandler {
                     }
                 }
                 Event::IpcWake => self.drain(&RealSwitcherOps, &RealSettingsOps, ctl),
-                Event::Recorded { token, shortcut } => {
-                    self.on_recorded(token, shortcut, &RealSwitcherOps, &RealSettingsOps, ctl)
-                }
+                Event::Recorded {
+                    token,
+                    shortcut,
+                    hyper,
+                } => self.on_recorded(
+                    token,
+                    shortcut,
+                    hyper,
+                    &RealSwitcherOps,
+                    &RealSettingsOps,
+                    ctl,
+                ),
                 Event::KeyboardLayoutChanged => {
                     self.layout_changed(ctl);
                     refresh_menu = true;
@@ -954,6 +963,15 @@ impl AppHandler {
                         .unreadable_before(reason.get(self.state.lang)),
                 }),
             update: self.updater.status(),
+            hyper: if self.cfg.hyper.key.is_none() {
+                tabtile_platform::HyperStatus::Off
+            } else if !self.state.trusted {
+                tabtile_platform::HyperStatus::NoAccessibility
+            } else if self.state.paused {
+                tabtile_platform::HyperStatus::Paused
+            } else {
+                sops.hyper_health()
+            },
             displays: ops
                 .displays()
                 .into_iter()
@@ -1113,10 +1131,12 @@ impl AppHandler {
     }
 
     /// 平台送回录制结果：不是当前录制的丢弃；否则恢复快捷键，Esc 为取消，其余交给判定。
+    /// 录制结果：`hyper` 为组合是按住 Hyper Key 得到的；切换器组合不接受这种组合（切换器靠修饰键状态识别，Hyper 发不出真实修饰键）。
     fn on_recorded(
         &mut self,
         token: u32,
         shortcut: Option<tabtile_core::shortcut::Shortcut>,
+        hyper: bool,
         ops: &impl SwitcherOps,
         sops: &impl SettingsOps,
         host: &mut (impl HotkeyHost + SwitcherHost + SwitcherUi + MenuHost + RecordHost),
@@ -1131,6 +1151,22 @@ impl AppHandler {
         self.resync_all(host);
         let result = match shortcut {
             None => (RecordOutcome::Cancelled, None),
+            Some(sc)
+                if hyper
+                    && matches!(
+                        r.target,
+                        BindingTarget::SwitcherSet(_) | BindingTarget::NewSwitcherSet
+                    ) =>
+            {
+                let reason = i18n::HYPER_NOT_FOR_SWITCHER.text(self.state.lang).into();
+                (
+                    RecordOutcome::Rejected {
+                        shortcut: Some(sc.to_string()),
+                        reason,
+                    },
+                    None,
+                )
+            }
             Some(sc) => self.judge(r.target, sc, ops, host),
         };
         self.reply_record(r.conn, r.seq, result, ops, sops);
@@ -3222,7 +3258,83 @@ mod ipc_tests {
 
     fn recorded(r: &mut Rig, token: u32, shortcut: Option<&str>) {
         let shortcut = shortcut.map(sc);
-        r.h.on_recorded(token, shortcut, &r.ops, &r.sops, &mut r.host);
+        r.h.on_recorded(token, shortcut, false, &r.ops, &r.sops, &mut r.host);
+    }
+
+    /// 开着 Hyper Key 的录制用处理者。
+    fn hyper_rig(name: &str) -> Rig {
+        let mut cfg = with_move_up("ctrl+alt+shift+up");
+        cfg.hyper.key = Some(tabtile_core::hyper::HyperKey::CapsLock);
+        let mut r = Rig::new(name, cfg);
+        r.hello(1, Role::Settings);
+        r.sent();
+        r
+    }
+
+    /// 开始录制只注销系统热键，不撤 Hyper 策略（录制期间由平台层避免 ✦ 误触发）。
+    #[test]
+    fn start_record_keeps_hyper_policy() {
+        let mut r = hyper_rig("rec-hyper-keep");
+        assert!(matches!(r.host.hyper_policies.last(), Some(Some(_))));
+        let before = r.host.hyper_policies.len();
+        record(&mut r, 1, BindingTarget::Action(Action::MoveDown));
+        assert!(
+            r.host.hyper_policies[before..].iter().all(Option::is_some),
+            "{:?}",
+            &r.host.hyper_policies[before..]
+        );
+    }
+
+    /// 切换器组合不能用 Hyper Key 录：按住 Hyper 录到的组合拒绝且不改配置；同一组合用真实修饰键按出则照常判定。
+    #[test]
+    fn switcher_record_rejects_hyper() {
+        let mut r = hyper_rig("rec-hyper-switcher");
+        let before = r.h.cfg.switcher.sets[0].shortcut;
+        record(&mut r, 1, BindingTarget::SwitcherSet(0));
+        let token = *r.host.recordings.last().unwrap();
+        r.h.on_recorded(
+            token,
+            Some(sc("ctrl+alt+shift+cmd+k")),
+            true,
+            &r.ops,
+            &r.sops,
+            &mut r.host,
+        );
+        let reason: String = i18n::HYPER_NOT_FOR_SWITCHER.text(r.h.state.lang).into();
+        assert_eq!(
+            outcomes(&r.sent()),
+            [tabtile_ipc::RecordOutcome::Rejected {
+                shortcut: Some("ctrl+alt+shift+cmd+k".into()),
+                reason: reason.clone(),
+            }]
+        );
+        assert_eq!(r.h.cfg.switcher.sets[0].shortcut, before);
+        record(&mut r, 2, BindingTarget::SwitcherSet(0));
+        let token = *r.host.recordings.last().unwrap();
+        recorded(&mut r, token, Some("ctrl+alt+shift+cmd+k"));
+        let got = outcomes(&r.sent());
+        assert!(
+            !got.iter().any(|o| matches!(o, tabtile_ipc::RecordOutcome::Rejected { reason: why, .. } if *why == reason)),
+            "{got:?}"
+        );
+    }
+
+    /// 设置页的 Hyper 状态：关闭、缺授权、暂停由常驻进程判断，其余取平台上报的状态。
+    #[test]
+    fn state_reports_hyper_status() {
+        use tabtile_core::hyper::{HyperKey, HyperStatus};
+        let mut r = Rig::new("hyper-status", bare());
+        assert_eq!(r.h.state(&r.ops, &r.sops).hyper, HyperStatus::Off);
+        r.h.cfg.hyper.key = Some(HyperKey::CapsLock);
+        r.sops.hyper_health.set(HyperStatus::MappingLost);
+        assert_eq!(r.h.state(&r.ops, &r.sops).hyper, HyperStatus::MappingLost);
+        r.h.state.paused = true;
+        assert_eq!(r.h.state(&r.ops, &r.sops).hyper, HyperStatus::Paused);
+        r.h.state.trusted = false;
+        assert_eq!(
+            r.h.state(&r.ops, &r.sops).hyper,
+            HyperStatus::NoAccessibility
+        );
     }
 
     #[test]

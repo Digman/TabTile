@@ -24,6 +24,8 @@ pub trait SettingsOps {
     fn spawn_settings(&self, endpoint: &str, lang: Lang) -> Result<u32, Localized<String>>;
     /// 先前启动的设置进程是否仍在运行。
     fn settings_running(&self, pid: u32) -> bool;
+    /// 平台上报的 Hyper Key 拦截层状态。
+    fn hyper_health(&self) -> tabtile_platform::HyperStatus;
 }
 
 /// 真实的平台操作。
@@ -48,6 +50,10 @@ fn launch_args(endpoint: &str, lang: Lang) -> [&str; 4] {
 impl SettingsOps for RealSettingsOps {
     fn accessibility_trusted(&self, prompt: bool) -> bool {
         tabtile_platform::accessibility_trusted(prompt)
+    }
+
+    fn hyper_health(&self) -> tabtile_platform::HyperStatus {
+        tabtile_platform::hyper_health()
     }
 
     fn login_item(&self) -> Result<LoginItem, PlatformError> {

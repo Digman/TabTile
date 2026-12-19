@@ -208,6 +208,9 @@ pub struct State {
     /// 检查新版本的结果。带默认值：旧版常驻进程不发这一项时按从未检查处理。
     #[serde(default)]
     pub update: UpdateStatus,
+    /// Hyper Key 的状态。带默认值：旧版常驻进程不发这一项时按关闭处理。
+    #[serde(default)]
+    pub hyper: tabtile_core::hyper::HyperStatus,
 }
 
 /// 设置程序画显示器示意图所需的一块显示器：全局坐标中的外框，以及是否为主屏（外框左上角为原点的那块）。
@@ -258,6 +261,17 @@ mod tests {
         );
     }
 
+    /// 旧版常驻进程不发 hyper 时按关闭处理。
+    #[test]
+    fn old_state_without_hyper_parses() {
+        let mut json = serde_json::to_value(state(LoginState::Off)).unwrap();
+        json.as_object_mut().unwrap().remove("hyper");
+        assert_eq!(
+            serde_json::from_value::<State>(json).unwrap().hyper,
+            tabtile_core::hyper::HyperStatus::Off
+        );
+    }
+
     /// 设置程序请常驻程序显示或隐藏各屏编号的消息格式（两端各自序列化，字段名与标签值即协议的一部分）。
     #[test]
     fn show_display_numbers_json_shape() {
@@ -298,6 +312,7 @@ mod tests {
             config_notice: None,
             update: Default::default(),
             displays: Vec::new(),
+            hyper: Default::default(),
         }
     }
 

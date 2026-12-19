@@ -314,6 +314,21 @@ impl Control {
         hookrt::set_drag_policy(policy);
     }
 
+    /// 设置 Hyper Key 的拦截策略；`None` 为关闭，返回 true。`Some` 时返回拦截层是否在运行：
+    /// 为 false 时调用方把 ✦ 快捷键照常注册为系统热键。
+    pub fn set_hyper_policy(&mut self, policy: Option<crate::HyperPolicy>) -> bool {
+        log::info!(
+            "hyper: policy {}",
+            policy.as_ref().map_or("off".into(), |p| format!(
+                "key={} tap_caps_lock={} hotkeys={}",
+                p.key.name(),
+                p.tap_caps_lock,
+                p.hotkeys.len()
+            ))
+        );
+        policy.is_none()
+    }
+
     pub fn set_switcher_policy(&mut self, policy: &SwitcherPolicy) {
         hookrt::set_policy(policy.enabled, policy.exceptions.clone());
     }

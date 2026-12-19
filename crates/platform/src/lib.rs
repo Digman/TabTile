@@ -9,6 +9,7 @@ use tabtile_core::i18n::{self, Label, Lang, Localized};
 
 pub use tabtile_core::geometry::{Display, Rect};
 pub use tabtile_core::hover_focus::HoverFocusSettings;
+pub use tabtile_core::hyper::{HyperKey, HyperStatus};
 pub use tabtile_core::repeat::WindowKey;
 pub use tabtile_core::switcher::{
     ActionKey, AppId, AppRecord, Browser, Exception, ItemId, NavKey, NoIntercept, OverlayModel,
@@ -139,6 +140,17 @@ pub struct SwitcherPolicy {
     pub exceptions: Vec<Exception>,
 }
 
+/// Hyper Key 的拦截策略（常驻进程在 Hyper Key 已开启、已授权且未暂停时下发，否则下发 `None`）。
+/// 例外应用沿用切换器策略下发的例外表。
+#[derive(Clone, Debug, PartialEq)]
+pub struct HyperPolicy {
+    pub key: HyperKey,
+    /// 单独点按 Hyper Key 时是否切换一次大写锁定（只在 Hyper Key 为大写锁定时可能为 true）。
+    pub tap_caps_lock: bool,
+    /// TabTile 的 ✦ 快捷键：主键 → 快捷键编号（命中时以 `Event::Hotkey(编号)` 送回）。
+    pub hotkeys: Vec<(tabtile_core::shortcut::Key, u32)>,
+}
+
 /// 鼠标拖动窗口的策略（常驻进程在配置开启、已授权且未暂停时下发，否则下发 `None`）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct DragPolicy {
@@ -239,9 +251,11 @@ pub enum Event {
     /// 或用户拒绝了通知权限（都不再提醒这一版）；`false` 为出错，之后再试。
     UpdateNoticeDone(bool),
     /// `Control::begin_recording(token)` 的结果：抓到的组合，`None` 为不带修饰键的 Esc（取消）。每次开始录制至多一次。
+    /// `hyper` 为该组合是按住 Hyper Key 得到的（修饰键为四个全按）。
     Recorded {
         token: u32,
         shortcut: Option<tabtile_core::shortcut::Shortcut>,
+        hyper: bool,
     },
     /// `request_tabs` 的结果，每次请求恰好一次。
     TabsRead(TabsReadData),

@@ -222,6 +222,9 @@ pub struct FakeHost {
     pub quits: usize,
     /// 每次显示（按顺序编号的显示器）或隐藏（`None`）屏幕编号。
     pub numbers: Vec<Option<Vec<Display>>>,
+    /// 每次设置的 Hyper Key 策略；`hyper_unavailable` 为 true 时模拟拦截层没能运行。
+    pub hyper_policies: Vec<Option<tabtile_platform::HyperPolicy>>,
+    pub hyper_unavailable: bool,
 }
 
 impl crate::state::SwitcherHost for FakeHost {
@@ -323,12 +326,18 @@ pub struct FakeSettingsOps {
     pub spawned: RefCell<Vec<String>>,
     /// 先前启动的设置进程是否仍在运行。
     pub running: Cell<bool>,
+    /// 平台上报的 Hyper Key 状态。
+    pub hyper_health: Cell<tabtile_platform::HyperStatus>,
 }
 
 impl crate::settings_ops::SettingsOps for FakeSettingsOps {
     fn accessibility_trusted(&self, prompt: bool) -> bool {
         self.trust_queries.borrow_mut().push(prompt);
         !self.untrusted.get()
+    }
+
+    fn hyper_health(&self) -> tabtile_platform::HyperStatus {
+        self.hyper_health.get()
     }
 
     fn login_item(&self) -> Result<tabtile_platform::LoginItem, PlatformError> {
@@ -450,6 +459,12 @@ impl HotkeyHost for FakeHost {
     fn unregister_all(&mut self) {
         self.unregister_calls += 1;
         self.registered.clear();
+    }
+
+    fn set_hyper(&mut self, policy: Option<tabtile_platform::HyperPolicy>) -> bool {
+        let running = policy.is_none() || !self.hyper_unavailable;
+        self.hyper_policies.push(policy);
+        running
     }
 }
 

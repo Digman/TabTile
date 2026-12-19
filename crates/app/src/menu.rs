@@ -42,10 +42,11 @@ pub fn build(
         enabled,
         key: None,
     };
+    let hyper = cfg.hyper.key.is_some();
     let entry = |cmd: Command, sc: Option<Shortcut>| {
         let name = command_name(cmd, cfg, lang);
         let label = match sc {
-            Some(sc) => format!("{name}\t{}", sc.label(mac)),
+            Some(sc) => format!("{name}\t{}", sc.label_as(mac, hyper)),
             None => name,
         };
         item(hotkey_id(cmd), label, true)
@@ -123,7 +124,7 @@ pub fn build(
                 0,
                 lang.conflict_item(
                     &command_name(c.cmd, cfg, lang),
-                    &c.shortcut.label(mac),
+                    &c.shortcut.label_as(mac, hyper),
                     c.reason.get(lang),
                 ),
                 false,
@@ -134,7 +135,7 @@ pub fn build(
                 0,
                 lang.conflict_item(
                     &lang.switcher_set_name(c.set),
-                    &c.shortcut.label(mac),
+                    &c.shortcut.label_as(mac, hyper),
                     c.reason.get(lang),
                 ),
                 false,
@@ -175,6 +176,34 @@ mod tests {
                 MenuItem::Separator => None,
             })
             .collect()
+    }
+
+    /// Hyper Key 开启时四修饰键快捷键在菜单里显示为 ✦，关闭时照旧列出修饰键。
+    #[test]
+    fn menu_shows_hyper_glyph() {
+        let mut cfg = Config::default();
+        cfg.bindings.insert(
+            Action::LeftHalf,
+            Some("ctrl+alt+shift+cmd+left".parse().unwrap()),
+        );
+        let st = AppState::new();
+        let has = |cfg: &Config, want: &str| {
+            fn all(items: &[MenuItem], out: &mut Vec<String>) {
+                for i in items {
+                    match i {
+                        MenuItem::Command { label, .. } => out.push(label.clone()),
+                        MenuItem::Submenu { items, .. } => all(items, out),
+                        MenuItem::Separator => {}
+                    }
+                }
+            }
+            let mut out = Vec::new();
+            all(&build(cfg, &st, true, true, false, None), &mut out);
+            out.iter().any(|l| l == want)
+        };
+        assert!(has(&cfg, "左半\t⌃⌥⇧⌘←"));
+        cfg.hyper.key = Some(tabtile_core::hyper::HyperKey::CapsLock);
+        assert!(has(&cfg, "左半\t✦←"));
     }
 
     /// 同时检查两个平台的一级菜单及嵌套动作，配置名称作为用户数据保留。

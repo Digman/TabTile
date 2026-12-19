@@ -5,10 +5,13 @@ use std::collections::HashSet;
 use tabtile_core::action::{Action, Command};
 use tabtile_core::binding::{command_shortcuts, target_name};
 use tabtile_core::config::Config;
+use tabtile_core::hyper::{HyperKey, TapAction};
 use tabtile_core::i18n::{self, Lang, Localized};
 use tabtile_core::shortcut::Shortcut;
 use tabtile_core::switcher::{TriggerSpec, plan_triggers};
-use tabtile_platform::{Display, HotkeyError, MenuItem, PlatformError, SwitcherPolicy, WindowKey};
+use tabtile_platform::{
+    Display, HotkeyError, HyperPolicy, MenuItem, PlatformError, SwitcherPolicy, WindowKey,
+};
 
 /// 注册全局快捷键的宿主；平台实现为 `tabtile_platform::Control`。
 pub trait HotkeyHost {
@@ -16,6 +19,8 @@ pub trait HotkeyHost {
     fn register(&mut self, id: u32, sc: &Shortcut) -> Result<(), HotkeyError>;
     /// 注销本程序注册的全部快捷键。
     fn unregister_all(&mut self);
+    /// 设置 Hyper Key 的拦截策略（`None` 为关闭）；`Some` 时返回拦截层是否在运行。
+    fn set_hyper(&mut self, policy: Option<HyperPolicy>) -> bool;
 }
 
 impl HotkeyHost for tabtile_platform::Control {
@@ -25,6 +30,10 @@ impl HotkeyHost for tabtile_platform::Control {
 
     fn unregister_all(&mut self) {
         self.unregister_all_hotkeys();
+    }
+
+    fn set_hyper(&mut self, policy: Option<HyperPolicy>) -> bool {
+        self.set_hyper_policy(policy)
     }
 }
 
@@ -258,9 +267,36 @@ impl AppState {
             }
         }
         let active = self.active(cfg);
+        // Hyper Key 开启（已授权、未暂停）时，✦ 快捷键交给拦截层识别；拦截层没能运行则照常注册为系统热键。
+        // 忽略名单里的应用在前台时 Hyper 仍开着，表为空（按键照样加修饰键转发）。
+        let hyper = cfg
+            .hyper
+            .key
+            .filter(|_| self.trusted && !self.paused)
+            .map(|key| HyperPolicy {
+                key,
+                tap_caps_lock: key == HyperKey::CapsLock && cfg.hyper.tap == TapAction::CapsLock,
+                hotkeys: seen
+                    .iter()
+                    .filter(|(_, sc)| active && sc.is_hyper())
+                    .map(|(cmd, sc)| (sc.key, hotkey_id(*cmd)))
+                    .collect(),
+            });
+        let hyper_on = hyper.is_some();
+        let hyper_keys = hyper.as_ref().map_or(0, |p| p.hotkeys.len());
+        let routed = host.set_hyper(hyper) && hyper_on;
+        let hyper_mode = match (hyper_on, routed) {
+            (false, _) => "off",
+            (true, true) => "on",
+            (true, false) => "fallback",
+        };
         self.registered = 0;
         if active {
             for (cmd, sc) in seen {
+                if routed && sc.is_hyper() {
+                    self.registered += 1;
+                    continue;
+                }
                 let reason = match host.register(hotkey_id(cmd), &sc) {
                     Ok(()) => {
                         self.registered += 1;
@@ -276,7 +312,7 @@ impl AppState {
             }
         }
         log::info!(
-            "hotkeys: active={active} registered={} conflicts={}",
+            "hotkeys: active={active} registered={} conflicts={} hyper={hyper_mode} hyper_keys={hyper_keys}",
             self.registered,
             self.conflicts.len()
         );
@@ -403,6 +439,117 @@ mod tests {
     use super::*;
     use crate::fakes::FakeHost;
     use tabtile_core::action::Action;
+    use tabtile_core::hyper::{HyperKey, TapAction};
+    use tabtile_core::shortcut::Key;
+    use tabtile_platform::HyperPolicy;
+
+    /// 只绑左半（✦←）与右半（⌃⇧⌘→）的配置。
+    fn hyper_cfg(key: Option<HyperKey>) -> Config {
+        let mut cfg = Config::default();
+        cfg.bindings.values_mut().for_each(|v| *v = None);
+        cfg.custom_sizes.clear();
+        cfg.display_shortcuts.clear();
+        cfg.bindings.insert(
+            Action::LeftHalf,
+            Some("ctrl+alt+shift+cmd+left".parse().unwrap()),
+        );
+        cfg.bindings.insert(
+            Action::RightHalf,
+            Some("ctrl+shift+cmd+right".parse().unwrap()),
+        );
+        cfg.hyper.key = key;
+        cfg
+    }
+
+    /// Hyper 开启且拦截层在运行：✦ 快捷键交给拦截层、不注册系统热键，仍计入已注册数。
+    #[test]
+    fn hyper_shortcuts_go_to_policy_not_register() {
+        let cfg = hyper_cfg(Some(HyperKey::CapsLock));
+        let mut st = AppState::new();
+        let mut host = FakeHost::default();
+        st.sync_hotkeys(&cfg, &mut host);
+        let left = hotkey_id(Command::Action(Action::LeftHalf));
+        let right = hotkey_id(Command::Action(Action::RightHalf));
+        assert_eq!(host.registered, [right]);
+        assert_eq!(
+            host.hyper_policies.last(),
+            Some(&Some(HyperPolicy {
+                key: HyperKey::CapsLock,
+                tap_caps_lock: true,
+                hotkeys: vec![(Key::Left, left)],
+            }))
+        );
+        assert_eq!(st.registered, 2);
+    }
+
+    /// Hyper 关闭或暂停：撤掉 Hyper 策略；关闭时 ✦ 组合照常注册为系统热键，暂停时全部不注册。
+    #[test]
+    fn hyper_off_or_paused_registers_normally() {
+        let mut st = AppState::new();
+        let mut host = FakeHost::default();
+        st.sync_hotkeys(&hyper_cfg(None), &mut host);
+        assert_eq!(host.registered.len(), 2);
+        assert_eq!(host.hyper_policies.last(), Some(&None));
+        st.paused = true;
+        st.sync_hotkeys(&hyper_cfg(Some(HyperKey::CapsLock)), &mut host);
+        assert!(host.registered.is_empty());
+        assert_eq!(host.hyper_policies.last(), Some(&None));
+    }
+
+    /// 拦截层没能运行时 ✦ 快捷键退回系统热键注册。
+    #[test]
+    fn hyper_unavailable_falls_back_to_register() {
+        let mut st = AppState::new();
+        let mut host = FakeHost {
+            hyper_unavailable: true,
+            ..Default::default()
+        };
+        st.sync_hotkeys(&hyper_cfg(Some(HyperKey::CapsLock)), &mut host);
+        assert_eq!(host.registered.len(), 2);
+        assert_eq!(st.registered, 2);
+    }
+
+    /// 忽略名单里的应用在前台：布局快捷键不生效，但 Hyper 仍开着（表为空，按键照样加修饰键转发）。
+    #[test]
+    fn hyper_stays_on_with_empty_table_for_ignored_app() {
+        let mut cfg = hyper_cfg(Some(HyperKey::CapsLock));
+        cfg.ignored_apps.push("com.example.game".into());
+        let mut st = AppState::new();
+        st.foreground_app = "com.example.game".into();
+        let mut host = FakeHost::default();
+        st.sync_hotkeys(&cfg, &mut host);
+        assert!(host.registered.is_empty());
+        assert_eq!(
+            host.hyper_policies.last(),
+            Some(&Some(HyperPolicy {
+                key: HyperKey::CapsLock,
+                tap_caps_lock: true,
+                hotkeys: vec![],
+            }))
+        );
+    }
+
+    /// 只有 Hyper 键是大写锁定且点按设为“大写锁定”时才还原大写锁定。
+    #[test]
+    fn tap_flag_only_for_caps_lock_key() {
+        let mut host = FakeHost::default();
+        let mut st = AppState::new();
+        let mut cfg = hyper_cfg(Some(HyperKey::RightCmd));
+        st.sync_hotkeys(&cfg, &mut host);
+        let tap = |h: &FakeHost| {
+            h.hyper_policies
+                .last()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .tap_caps_lock
+        };
+        assert!(!tap(&host));
+        cfg.hyper.key = Some(HyperKey::CapsLock);
+        cfg.hyper.tap = TapAction::Nothing;
+        st.sync_hotkeys(&cfg, &mut host);
+        assert!(!tap(&host));
+    }
 
     #[test]
     fn pause_unregisters() {

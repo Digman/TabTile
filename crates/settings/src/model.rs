@@ -1059,6 +1059,7 @@ mod tests {
             config_notice: None,
             update: Default::default(),
             displays: Vec::new(),
+            hyper: Default::default(),
         }
     }
 

@@ -185,6 +185,7 @@ labels! {
     NEW_SET => "新的一套切换快捷键", "New Switcher Shortcut Set";
     NO_TARGET => "目标不存在", "The shortcut target no longer exists";
     SET_REQUIRES_KEY => "切换器每套必须有组合键", "Each switcher set needs a shortcut";
+    HYPER_NOT_FOR_SWITCHER => "切换器组合键不支持 Hyper Key", "Switcher shortcuts can't use the Hyper Key";
     OCCUPIED => "已被系统或其他程序占用", "Already in use by the system or another app";
     UNSUPPORTED_KEY => "不支持的按键", "Unsupported key";
     ELEVATED_WINDOW => "无法调整以管理员身份运行的窗口", "Cannot arrange a window running as administrator";

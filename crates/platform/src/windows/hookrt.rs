@@ -910,7 +910,11 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
                 {
                     let token = (rec - 1) as u32;
                     event_loop::post_job(move || {
-                        event_loop::dispatch(Event::Recorded { token, shortcut })
+                        event_loop::dispatch(Event::Recorded {
+                            token,
+                            shortcut,
+                            hyper: false,
+                        })
                     });
                 }
                 if inject_noop {

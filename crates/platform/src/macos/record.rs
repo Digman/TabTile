@@ -123,7 +123,11 @@ unsafe extern "C-unwind" fn on_tap(
         super::mainq::run(move || {
             if RECORDING.with_borrow(|r| r.as_ref().is_some_and(|r| r.token == token)) {
                 end();
-                event_loop::dispatch(Event::Recorded { token, shortcut });
+                event_loop::dispatch(Event::Recorded {
+                    token,
+                    shortcut,
+                    hyper: false,
+                });
             }
         });
     }
