@@ -2470,12 +2470,12 @@ fn refresh_keeps_measured_custom_offsets() {
 mod hyper {
     use super::*;
     use tabtile_core::config::default_bindings;
-    use tabtile_core::hyper::{ConvertPlan, HyperKey, HyperStatus, plan_convert};
+    use tabtile_core::hyper::{ConvertPlan, HyperKey, HyperRelay, HyperStatus, plan_convert};
     use tabtile_core::shortcut::Shortcut;
 
     use crate::model::{
         HyperChange, convert_prompt, disable_hyper, enable_hyper, hyper_change,
-        hyper_status_reason, hyper_status_text, kept_notice,
+        hyper_status_reason, hyper_status_text, kept_notice, set_hyper_relay,
     };
 
     fn sc(s: &str) -> Shortcut {
@@ -2487,6 +2487,24 @@ mod hyper {
     fn mapping_lost_reason_names_a_working_fix() {
         for lang in [Lang::Zh, Lang::En] {
             let reason = hyper_status_reason(HyperStatus::MappingLost, lang);
+            assert!(
+                reason.contains(i18n::PAUSE.text(lang)) && reason.contains(i18n::RESUME.text(lang)),
+                "{reason}"
+            );
+        }
+    }
+
+    /// 有键盘单独设置了映射而没有写入：标为未生效，原因说明为什么不写，并给出与“映射被改掉”相同的重新写入办法。
+    #[test]
+    fn per_keyboard_reason_explains_and_names_the_fix() {
+        assert_eq!(
+            hyper_status_text(HyperStatus::PerKeyboardMapping, Lang::Zh),
+            ("未生效".to_owned(), false)
+        );
+        let zh = hyper_status_reason(HyperStatus::PerKeyboardMapping, Lang::Zh);
+        assert!(zh.contains("单独设置"), "{zh}");
+        for lang in [Lang::Zh, Lang::En] {
+            let reason = hyper_status_reason(HyperStatus::PerKeyboardMapping, lang);
             assert!(
                 reason.contains(i18n::PAUSE.text(lang)) && reason.contains(i18n::RESUME.text(lang)),
                 "{reason}"
@@ -2635,7 +2653,7 @@ mod hyper {
     }
 
     /// 界面接线：从关闭选大写锁定弹出转换框（下拉停在所选项），选“全部转换”只提交一次并在状态栏列出保留项，
-    /// 列表显示 ✦、出现状态与“单独按下”两行；改回关闭弹出换回框，选“换回”恢复原快捷键。
+    /// 列表显示 ✦、出现状态、“单独按下”与“中转键”（仅 macOS）几行；改回关闭弹出换回框，选“换回”恢复原快捷键。
     #[test]
     fn dialog_flow_converts_and_reverts() {
         use i_slint_backend_testing::ElementHandle;
@@ -2647,7 +2665,9 @@ mod hyper {
         )));
         let listener = tabtile_ipc::listen(&endpoint).unwrap();
         let conn = conn::start(&endpoint, |_| {}, || {}).unwrap();
-        let _peer = listener.accept().unwrap();
+        // 对端把收到的消息读掉：每次提交都发一份完整配置，不读的话套接字缓冲区写满后发送会卡住。
+        let (_tx, mut rx) = listener.accept().unwrap();
+        std::thread::spawn(move || while let Ok(Some(_)) = rx.recv::<ClientMsg>() {});
         let mut app = App::new(&ui, conn, Lang::Zh);
         app.on_msg(ServerMsg::Hello {
             protocol: tabtile_ipc::PROTOCOL,
@@ -2708,6 +2728,20 @@ mod hyper {
         assert_eq!(row.status, "已启用");
         assert!(ui.get_binding_rows().iter().any(|r| r.key.as_str() == "✦←"));
 
+        // 中转键行只在 macOS 显示：可选 F17–F20，默认停在 F20，改选后写入配置。
+        assert_eq!(row.show_relay, !cfg!(windows));
+        assert_eq!(row.relay_label, "中转键");
+        let relays: Vec<String> = ui
+            .get_hyper_relay_choices()
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(relays, ["F17", "F18", "F19", "F20"]);
+        assert_eq!(ui.get_hyper_relay_index(), 3);
+        app.edit(|c| set_hyper_relay(c, HyperRelay::F17));
+        assert_eq!(app.model.cfg.hyper.relay, HyperRelay::F17);
+        assert_eq!(ui.get_hyper_relay_index(), 0);
+
         // Esc 取消关闭：键、快捷键与转换记录都不变，下拉回到“大写锁定”。
         app.select_hyper(0);
         let (seq, bindings) = (app.model.seq, app.model.cfg.bindings.clone());
@@ -2735,6 +2769,7 @@ mod hyper {
         assert_eq!(app.model.cfg.hyper.key, None);
         assert_eq!(app.model.cfg.bindings, default_bindings(false));
         assert!(!ui.get_hyper().show_tap);
+        assert!(!ui.get_hyper().show_relay);
     }
 
     /// 转换提示写明转换数、保留数和保留项名称；没有保留项时不提撞车，也没有转换后的提示。

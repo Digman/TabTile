@@ -18,13 +18,14 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
-    DispatchMessageW, EVENT_SYSTEM_FOREGROUND, GetCursorPos, GetForegroundWindow, GetMessageW,
-    HMENU, IDI_APPLICATION, IsWindow, KillTimer, LoadIconW, MF_GRAYED, MF_POPUP, MF_SEPARATOR,
-    MF_STRING, MSG, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW,
-    SW_SHOWNORMAL, SetForegroundWindow, SetTimer, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu,
-    TranslateMessage, WINDOW_STYLE, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP,
-    WM_DISPLAYCHANGE, WM_HOTKEY, WM_INPUT, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WM_TIMER,
-    WM_WTSSESSION_CHANGE, WNDCLASSW, WS_EX_TOOLWINDOW, WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
+    DispatchMessageW, EVENT_SYSTEM_DESKTOPSWITCH, EVENT_SYSTEM_FOREGROUND, GetCursorPos,
+    GetForegroundWindow, GetMessageW, HMENU, IDI_APPLICATION, IsWindow, KillTimer, LoadIconW,
+    MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, MSG, PostMessageW, PostQuitMessage,
+    RegisterClassW, RegisterWindowMessageW, SW_SHOWNORMAL, SetForegroundWindow, SetTimer,
+    TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WINDOW_STYLE,
+    WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP, WM_DISPLAYCHANGE, WM_HOTKEY, WM_INPUT,
+    WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WM_TIMER, WM_WTSSESSION_CHANGE, WNDCLASSW,
+    WS_EX_TOOLWINDOW, WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
@@ -49,6 +50,8 @@ const WM_FOREGROUND: u32 = WM_APP + 2;
 const WM_SESSION_TIMER: u32 = WM_APP + 3;
 /// 在主线程执行后台线程交来的任务；lparam 为 `post_job` 装箱的闭包。
 const WM_RUN_JOB: u32 = WM_APP + 4;
+/// 输入桌面切换了（由钩子回调投递）：管理员授权框、锁屏等安全桌面出现或离开。`WM_APP + 5` 已被原始输入占用。
+const WM_DESKTOP_SWITCH: u32 = WM_APP + 6;
 /// 隐藏主窗口的句柄，供其他线程投递任务（主线程之外读不到 thread_local 的 `MAIN`）。
 static MAIN_HWND: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 /// 定时检查前台窗口的计时器 id 与间隔。
@@ -611,6 +614,7 @@ fn check_foreground() {
     // SAFETY: 只读查询前台窗口。
     let fg = unsafe { GetForegroundWindow() };
     if is_new_foreground(fg) {
+        super::hyper::foreground_changed(process_id(fg));
         on_foreground(fg);
     }
 }
@@ -625,18 +629,23 @@ fn is_new_foreground(fg: HWND) -> bool {
     true
 }
 
-/// 前台钩子回调：只投递消息，由主循环检查前台，避免在处理事件的过程中重入（见 `busy`）。
+/// 前台与输入桌面切换两个钩子的回调：只投递消息，由主循环处理，避免在处理事件的过程中重入（见 `busy`）。
 unsafe extern "system" fn on_win_event(
     _hook: HWINEVENTHOOK,
-    _event: u32,
+    event: u32,
     _hwnd: HWND,
     _obj: i32,
     _child: i32,
     _thread: u32,
     _time: u32,
 ) {
+    let msg = if event == EVENT_SYSTEM_DESKTOPSWITCH {
+        WM_DESKTOP_SWITCH
+    } else {
+        WM_FOREGROUND
+    };
     // SAFETY: 向本线程的隐藏主窗口投递消息。
-    let _ = unsafe { PostMessageW(Some(MAIN.get()), WM_FOREGROUND, WPARAM(0), LPARAM(0)) };
+    let _ = unsafe { PostMessageW(Some(MAIN.get()), msg, WPARAM(0), LPARAM(0)) };
 }
 
 unsafe extern "system" fn main_proc(
@@ -652,6 +661,7 @@ unsafe extern "system" fn main_proc(
             dispatch(Event::Hotkey(wparam.0 as u32));
         }
         WM_FOREGROUND => check_foreground(),
+        WM_DESKTOP_SWITCH => super::hyper::desktop_switched(),
         WM_TIMER if wparam.0 == FOREGROUND_TIMER => check_foreground(),
         WM_TIMER if (SESSION_TIMER_BASE + 1..=SESSION_TIMER_BASE + 0xFF).contains(&wparam.0) => {
             on_session_timer(hwnd, (wparam.0 - SESSION_TIMER_BASE) as u32)
@@ -755,6 +765,15 @@ pub fn run(handler: Box<dyn Handler>) {
             0,
             WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
         );
+        let desktop_hook = SetWinEventHook(
+            EVENT_SYSTEM_DESKTOPSWITCH,
+            EVENT_SYSTEM_DESKTOPSWITCH,
+            None,
+            Some(on_win_event),
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT,
+        );
         let fg = GetForegroundWindow();
         let hkl = GetKeyboardLayout(
             windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(fg, None),
@@ -789,6 +808,7 @@ pub fn run(handler: Box<dyn Handler>) {
         HANDLER.with_borrow_mut(|h| *h = None);
         let _ = KillTimer(Some(hwnd), FOREGROUND_TIMER);
         let _ = UnhookWinEvent(hook);
+        let _ = UnhookWinEvent(desktop_hook);
         hookrt::stop();
         snapshot::stop_change_tracking();
         snapshot::shutdown();

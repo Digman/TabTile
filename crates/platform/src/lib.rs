@@ -9,7 +9,7 @@ use tabtile_core::i18n::{self, Label, Lang, Localized};
 
 pub use tabtile_core::geometry::{Display, Rect};
 pub use tabtile_core::hover_focus::HoverFocusSettings;
-pub use tabtile_core::hyper::{HyperKey, HyperStatus};
+pub use tabtile_core::hyper::{HyperKey, HyperRelay, HyperStatus};
 pub use tabtile_core::repeat::WindowKey;
 pub use tabtile_core::switcher::{
     ActionKey, AppId, AppRecord, Browser, Exception, ItemId, NavKey, NoIntercept, OverlayModel,
@@ -147,6 +147,8 @@ pub struct HyperPolicy {
     pub key: HyperKey,
     /// 单独点按 Hyper Key 时是否切换一次大写锁定（只在 Hyper Key 为大写锁定时可能为 true）。
     pub tap_caps_lock: bool,
+    /// macOS 把选定键映射成的中转键；Windows 不用。
+    pub relay: HyperRelay,
     /// TabTile 的 ✦ 快捷键：主键 → 快捷键编号（命中时以 `Event::Hotkey(编号)` 送回）。
     pub hotkeys: Vec<(tabtile_core::shortcut::Key, u32)>,
 }

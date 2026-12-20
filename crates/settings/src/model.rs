@@ -13,7 +13,8 @@ use tabtile_core::drag::{DragKind, drag_warning_label, validate_drag_modifiers};
 use tabtile_core::geometry::{Display, Rect};
 use tabtile_core::hover_focus::{DELAYS_MS, PauseKey};
 use tabtile_core::hyper::{
-    ConvertPlan, HyperKey, HyperStatus, TapAction, apply_convert, plan_convert, revert_convert,
+    ConvertPlan, HyperKey, HyperRelay, HyperStatus, TapAction, apply_convert, plan_convert,
+    revert_convert,
 };
 use tabtile_core::i18n::{self, Label, Lang};
 use tabtile_core::layout::{LayoutInput, Outcome, compute};
@@ -498,6 +499,12 @@ pub fn set_hyper_tap(cfg: &mut Config, tap: TapAction) -> Result<(), Label> {
     Ok(())
 }
 
+/// 设置 macOS 的中转键（常驻进程收到新配置后撤掉旧映射、写入新映射）。
+pub fn set_hyper_relay(cfg: &mut Config, relay: HyperRelay) -> Result<(), Label> {
+    cfg.hyper.relay = relay;
+    Ok(())
+}
+
 /// 状态标记的文字与是否正常：正常为“已启用”（成功色），否则为“未生效”（警示色），原因见
 /// `hyper_status_reason`。原因不放进标记：标记不换行，较长的原因在英文界面和窄窗口下会撑出卡片。
 pub fn hyper_status_text(status: HyperStatus, lang: Lang) -> (String, bool) {
@@ -517,6 +524,7 @@ pub fn hyper_status_reason(status: HyperStatus, lang: Lang) -> &'static str {
         HyperStatus::NoAccessibility => i18n::HYPER_NO_AX.text(lang),
         HyperStatus::Paused => i18n::HYPER_PAUSED.text(lang),
         HyperStatus::MappingLost => i18n::HYPER_MAPPING_LOST.text(lang),
+        HyperStatus::PerKeyboardMapping => i18n::HYPER_PER_KEYBOARD.text(lang),
         HyperStatus::HookUnavailable => i18n::HYPER_HOOK_DOWN.text(lang),
     }
 }

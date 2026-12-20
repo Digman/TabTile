@@ -13,7 +13,7 @@ use crate::action::Action;
 use crate::custom::{CustomSize, Position, TargetDisplay};
 use crate::drag::{DragSettings, default_drag, mods_text, parse_mods};
 use crate::hover_focus::{DELAYS_MS, HoverFocusSettings, PauseKey};
-use crate::hyper::{Converted, HyperKey, HyperSettings, TapAction};
+use crate::hyper::{Converted, HyperKey, HyperRelay, HyperSettings, TapAction};
 use crate::i18n::{self, Lang, Localized};
 use crate::layout::{LayoutSettings, RepeatMode};
 use crate::shortcut::Shortcut;
@@ -725,6 +725,12 @@ fn parse_hyper(v: Option<&Value>, windows: bool, w: &mut Diagnostics) -> HyperSe
             None => w.push(|lang| lang.invalid_fallback("hyper.tap", t)),
         }
     }
+    if let Some(r) = m.get("relay") {
+        match r.as_str().and_then(HyperRelay::parse) {
+            Some(relay) => out.relay = relay,
+            None => w.push(|lang| lang.invalid_fallback("hyper.relay", r)),
+        }
+    }
     match m.get("converted") {
         None => {}
         Some(Value::Array(items)) => {
@@ -1038,6 +1044,7 @@ pub fn to_value(cfg: &Config) -> Value {
         "hyper": {
             "key": cfg.hyper.key.map(HyperKey::name),
             "tap": cfg.hyper.tap.name(),
+            "relay": cfg.hyper.relay.name(),
             "converted": cfg.hyper.converted.iter().map(|c| json!({
                 "target": c.target,
                 "before": c.before.to_string(),
@@ -1115,7 +1122,7 @@ mod tests {
     use super::*;
     use crate::binding::BindingTarget;
     use crate::hover_focus::{HoverFocusSettings, PauseKey};
-    use crate::hyper::{Converted, HyperKey, HyperSettings, TapAction};
+    use crate::hyper::{Converted, HyperKey, HyperRelay, HyperSettings, TapAction};
 
     /// 缺少 `hover_focus` 段时取默认值：功能关闭、停下才切换、等 50 毫秒、按 Ctrl 暂停。
     #[test]
@@ -1778,28 +1785,30 @@ mod tests {
         );
     }
 
-    /// 缺少 hyper 段时为默认值（关闭、点按保留大写锁定、无转换记录），写出时三个字段齐全。
+    /// 缺少 hyper 段时为默认值（关闭、点按保留大写锁定、中转键 F20、无转换记录），写出时四个字段齐全。
     #[test]
     fn hyper_defaults_when_missing() {
         let r = parse("{}");
         assert_eq!(r.config.hyper, HyperSettings::default());
         assert_eq!(r.config.hyper.key, None);
         assert_eq!(r.config.hyper.tap, TapAction::CapsLock);
+        assert_eq!(r.config.hyper.relay, HyperRelay::F20);
         assert_eq!(
             to_value(&r.config)["hyper"],
-            serde_json::json!({"key": null, "tap": "caps_lock", "converted": []})
+            serde_json::json!({"key": null, "tap": "caps_lock", "relay": "f20", "converted": []})
         );
     }
 
-    /// hyper 段的三个字段读入后原样写出。
+    /// hyper 段的四个字段读入后原样写出。
     #[test]
     fn hyper_settings_round_trip() {
-        let text = r#"{"hyper":{"key":"caps_lock","tap":"nothing","converted":[
+        let text = r#"{"hyper":{"key":"caps_lock","tap":"nothing","relay":"f17","converted":[
             {"target":{"action":"left_half"},"before":"ctrl+shift+cmd+left","after":"ctrl+alt+shift+cmd+left"}]}}"#;
         let r = parse(text);
         assert!(r.warnings.is_empty(), "{:?}", r.warnings);
         assert_eq!(r.config.hyper.key, Some(HyperKey::CapsLock));
         assert_eq!(r.config.hyper.tap, TapAction::Nothing);
+        assert_eq!(r.config.hyper.relay, HyperRelay::F17);
         assert_eq!(
             r.config.hyper.converted,
             [Converted {
@@ -1814,15 +1823,15 @@ mod tests {
         );
     }
 
-    /// 非法的键（含本平台不支持的键）、点按动作与转换记录各退回默认并各记一条警告。
+    /// 非法的键（含本平台不支持的键）、点按动作、中转键与转换记录各退回默认并各记一条警告。
     #[test]
     fn hyper_invalid_values_fall_back() {
         let mut w = Diagnostics::default();
-        let v = serde_json::json!({"key": "right_cmd", "tap": "esc",
+        let v = serde_json::json!({"key": "right_cmd", "tap": "esc", "relay": "f21",
             "converted": [{"target": {"action": "left_half"}, "before": "bad+", "after": "ctrl+alt+shift+cmd+left"}]});
         let h = parse_hyper(Some(&v), true, &mut w);
         assert_eq!(h, HyperSettings::default());
-        assert_eq!(w.zh.len(), 3, "{:?}", w.zh);
+        assert_eq!(w.zh.len(), 4, "{:?}", w.zh);
         let mut w = Diagnostics::default();
         let v = serde_json::json!({"key": "right_cmd"});
         assert_eq!(

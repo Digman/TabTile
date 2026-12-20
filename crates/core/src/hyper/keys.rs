@@ -130,7 +130,7 @@ impl HyperState {
         self.held
     }
 
-    /// 拦截没收到 Hyper 键的抬起（如拦截被系统停用期间）：结束这次按住，不算点按。触发过快捷键的键的抬起照旧吞掉。
+    /// 拦截没收到 Hyper 键的抬起（安全输入期间、拦截被系统停用期间）：结束这次按住，不算点按。触发过快捷键的键的抬起照旧吞掉。
     pub fn release_unseen(&mut self) {
         self.held = false;
     }
@@ -273,7 +273,7 @@ mod tests {
         assert_eq!(s.step(k(Key::Left, false, false), &r), HyperOutput::Pass);
     }
 
-    /// 拦截没收到 Hyper 键的抬起（拦截被系统停用期间）：结束这次按住，之后打字不再带修饰键；
+    /// 拦截没收到 Hyper 键的抬起（安全输入期间、拦截被系统停用期间）：结束这次按住，之后打字不再带修饰键；
     /// 触发过快捷键的键的抬起仍吞掉；迟到的 Hyper 抬起不算点按。
     #[test]
     fn unseen_release_ends_hold_without_tap() {

@@ -82,6 +82,53 @@ impl TapAction {
     }
 }
 
+/// macOS 的中转键：选定的键先映射成它，再由 TabTile 识别为 Hyper。同样用某个功能键中转的其他 Hyper 工具
+/// 同时开启时，两边会把对方的键也当成自己的 Hyper，所以做成可选；Windows 不需要中转。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HyperRelay {
+    F17,
+    F18,
+    F19,
+    /// macOS 能识别的最高功能键，很少有工具占用（用户 2026-12-20 选定为默认）。
+    #[default]
+    F20,
+}
+
+impl HyperRelay {
+    /// 设置页的选项顺序。
+    pub const ALL: [HyperRelay; 4] = [
+        HyperRelay::F17,
+        HyperRelay::F18,
+        HyperRelay::F19,
+        HyperRelay::F20,
+    ];
+
+    /// 写入配置的文字。
+    pub fn name(self) -> &'static str {
+        match self {
+            HyperRelay::F17 => "f17",
+            HyperRelay::F18 => "f18",
+            HyperRelay::F19 => "f19",
+            HyperRelay::F20 => "f20",
+        }
+    }
+
+    /// 设置页与日志里显示的键名。
+    pub fn label(self) -> &'static str {
+        match self {
+            HyperRelay::F17 => "F17",
+            HyperRelay::F18 => "F18",
+            HyperRelay::F19 => "F19",
+            HyperRelay::F20 => "F20",
+        }
+    }
+
+    /// 由配置文字解析；不认识的文字返回 None。
+    pub fn parse(s: &str) -> Option<HyperRelay> {
+        HyperRelay::ALL.into_iter().find(|r| r.name() == s)
+    }
+}
+
 /// 开启 Hyper Key 时一键转换改动的一个快捷键，关闭时据此换回。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Converted {
@@ -96,6 +143,8 @@ pub struct HyperSettings {
     /// 当 Hyper Key 的键；`None` 为关闭。
     pub key: Option<HyperKey>,
     pub tap: TapAction,
+    /// macOS 的中转键；Windows 读写但不使用。
+    pub relay: HyperRelay,
     /// 最近一次一键转换的记录；没转换过或已换回时为空。
     pub converted: Vec<Converted>,
 }
@@ -105,6 +154,7 @@ impl Default for HyperSettings {
         HyperSettings {
             key: None,
             tap: TapAction::CapsLock,
+            relay: HyperRelay::F20,
             converted: Vec::new(),
         }
     }
@@ -121,6 +171,8 @@ pub enum HyperStatus {
     Paused,
     /// macOS：键位映射被其他软件改掉，重新选择 Hyper Key 即可恢复。
     MappingLost,
+    /// macOS：有软件给某个键盘单独设置了键位映射，整表写入会把它复制到所有键盘，所以没有写入。
+    PerKeyboardMapping,
     /// 拦截层（macOS 事件拦截 / Windows 键盘钩子）没能运行。
     HookUnavailable,
 }
@@ -134,6 +186,22 @@ pub fn yields(rule: Option<NoIntercept>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 中转键可选 F17–F20，配置文字为小写、显示为大写，默认 F20（用户 2026-12-20 选定），不认识的文字解析失败。
+    #[test]
+    fn relay_names_parse_and_default() {
+        assert_eq!(
+            HyperRelay::ALL.map(HyperRelay::name),
+            ["f17", "f18", "f19", "f20"]
+        );
+        for r in HyperRelay::ALL {
+            assert_eq!(HyperRelay::parse(r.name()), Some(r));
+        }
+        assert_eq!(HyperRelay::F20.label(), "F20");
+        assert_eq!(HyperRelay::parse("f16"), None);
+        assert_eq!(HyperRelay::default(), HyperRelay::F20);
+        assert_eq!(HyperSettings::default().relay, HyperRelay::F20);
+    }
 
     /// 前台应用匹配到“前台时”或“全屏时”规则就让出，“从不”与无匹配不让出（用户 2026-12-19 决定不看是否全屏）。
     #[test]

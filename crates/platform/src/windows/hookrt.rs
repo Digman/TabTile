@@ -347,6 +347,12 @@ fn physical_mods(ev: Option<(u16, bool)>) -> Mods {
     }
 }
 
+/// 本进程是否以提升的权限运行（查一次后缓存）。
+pub(crate) fn self_elevated() -> bool {
+    static SELF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *SELF.get_or_init(|| elevated(std::process::id()))
+}
+
 /// 进程是否以提升的权限运行；查不到时按提升处理（打不开的进程本来也动不了它的窗口）。
 pub(crate) fn elevated(pid: u32) -> bool {
     use windows::Win32::Foundation::{CloseHandle, HANDLE};
@@ -392,9 +398,8 @@ fn drag_target(
     pt: windows::Win32::Foundation::POINT,
     kind: DragKind,
 ) -> Result<HWND, &'static str> {
-    use windows::Win32::UI::WindowsAndMessaging::WS_THICKFRAME;
-    static SELF_ELEVATED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     use windows::Win32::System::Threading::GetCurrentProcessId;
+    use windows::Win32::UI::WindowsAndMessaging::WS_THICKFRAME;
     use windows::Win32::UI::WindowsAndMessaging::{
         GA_ROOT, GetAncestor, GetClassNameW, GetShellWindow, GetWindowThreadProcessId,
         IsHungAppWindow, IsWindowVisible, WindowFromPoint,
@@ -433,7 +438,7 @@ fn drag_target(
         {
             return Err("fixed");
         }
-        if !*SELF_ELEVATED.get_or_init(|| elevated(GetCurrentProcessId())) && elevated(pid) {
+        if !self_elevated() && elevated(pid) {
             return Err("elevated");
         }
         let exe = exe_name(pid);

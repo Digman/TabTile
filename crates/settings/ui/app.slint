@@ -122,8 +122,11 @@ export component AppWindow inherits Window {
     in-out property <int> hyper-index;
     in property <[string]> hyper-tap-choices;
     in-out property <int> hyper-tap-index;
+    in property <[string]> hyper-relay-choices;
+    in-out property <int> hyper-relay-index;
     callback hyper-selected(int);
     callback hyper-tap-selected(int);
+    callback hyper-relay-selected(int);
     // Hyper Key 的转换 / 换回确认框。
     in property <bool> hyper-dialog-open;
     in property <HyperDialogData> hyper-dialog;
@@ -475,8 +478,11 @@ export component AppWindow inherits Window {
                             hyper-index <=> root.hyper-index;
                             hyper-tap-choices: root.hyper-tap-choices;
                             hyper-tap-index <=> root.hyper-tap-index;
+                            hyper-relay-choices: root.hyper-relay-choices;
+                            hyper-relay-index <=> root.hyper-relay-index;
                             hyper-selected(i) => { root.hyper-selected(i); }
                             hyper-tap-selected(i) => { root.hyper-tap-selected(i); }
+                            hyper-relay-selected(i) => { root.hyper-relay-selected(i); }
                             query <=> root.bindings-query;
                             categories: root.binding-categories;
                             category-counts: root.binding-category-counts;

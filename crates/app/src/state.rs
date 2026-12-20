@@ -276,6 +276,7 @@ impl AppState {
             .map(|key| HyperPolicy {
                 key,
                 tap_caps_lock: key == HyperKey::CapsLock && cfg.hyper.tap == TapAction::CapsLock,
+                relay: cfg.hyper.relay,
                 hotkeys: seen
                     .iter()
                     .filter(|(_, sc)| active && sc.is_hyper())
@@ -439,7 +440,7 @@ mod tests {
     use super::*;
     use crate::fakes::FakeHost;
     use tabtile_core::action::Action;
-    use tabtile_core::hyper::{HyperKey, TapAction};
+    use tabtile_core::hyper::{HyperKey, HyperRelay, TapAction};
     use tabtile_core::shortcut::Key;
     use tabtile_platform::HyperPolicy;
 
@@ -461,10 +462,11 @@ mod tests {
         cfg
     }
 
-    /// Hyper 开启且拦截层在运行：✦ 快捷键交给拦截层、不注册系统热键，仍计入已注册数。
+    /// Hyper 开启且拦截层在运行：✦ 快捷键交给拦截层、不注册系统热键，仍计入已注册数；中转键随配置下发。
     #[test]
     fn hyper_shortcuts_go_to_policy_not_register() {
-        let cfg = hyper_cfg(Some(HyperKey::CapsLock));
+        let mut cfg = hyper_cfg(Some(HyperKey::CapsLock));
+        cfg.hyper.relay = HyperRelay::F17;
         let mut st = AppState::new();
         let mut host = FakeHost::default();
         st.sync_hotkeys(&cfg, &mut host);
@@ -476,6 +478,7 @@ mod tests {
             Some(&Some(HyperPolicy {
                 key: HyperKey::CapsLock,
                 tap_caps_lock: true,
+                relay: HyperRelay::F17,
                 hotkeys: vec![(Key::Left, left)],
             }))
         );
@@ -524,6 +527,7 @@ mod tests {
             Some(&Some(HyperPolicy {
                 key: HyperKey::CapsLock,
                 tap_caps_lock: true,
+                relay: HyperRelay::F20,
                 hotkeys: vec![],
             }))
         );

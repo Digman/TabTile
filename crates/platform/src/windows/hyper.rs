@@ -8,6 +8,9 @@ use std::sync::{Mutex, MutexGuard};
 
 use tabtile_core::hyper::{HyperInput, HyperOutput, HyperRules, HyperState, yields};
 use tabtile_core::shortcut::Key;
+use windows::Win32::System::StationsAndDesktops::{
+    CloseDesktop, DESKTOP_ACCESS_FLAGS, DESKTOP_CONTROL_FLAGS, OpenInputDesktop,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
     KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY,
@@ -49,6 +52,20 @@ struct Hyper {
     yielding: bool,
     /// 已按下的非修饰键（判断自动重复）。
     pressed: Vec<u16>,
+    /// 按住期间前台换成过钩子收不到按键的管理员窗口。
+    blind: bool,
+}
+
+impl Hyper {
+    /// 前台换了，`blind` 为新前台是钩子收不到按键的管理员窗口；返回是否要结束这次按住（期间的松开收不到）。
+    fn foreground_changed(&mut self, blind: bool) -> bool {
+        if blind {
+            self.blind |= self.state.held();
+            false
+        } else {
+            std::mem::take(&mut self.blind)
+        }
+    }
 }
 
 static HYPER: Mutex<Option<Hyper>> = Mutex::new(None);
@@ -186,19 +203,21 @@ pub(crate) fn set_policy(policy: Option<HyperPolicy>) -> bool {
                 state: HyperState::default(),
                 yielding: false,
                 pressed: Vec::new(),
+                blind: false,
             })
         }
     }
     running
 }
 
-/// 放开补按的修饰键并清空按住状态（关闭、换键、钩子安装与停止时）。
+/// 放开补按的修饰键并清空按住状态（关闭、换键、钩子安装与停止、从安全桌面或管理员窗口回来时）。
 pub(crate) fn reset() {
     let forwarded = lock().as_mut().is_some_and(|h| {
         let out = h.state.step(HyperInput::HyperUp, &HyperRules::default());
         h.state = HyperState::default();
         h.yielding = false;
         h.pressed.clear();
+        h.blind = false;
         matches!(
             out,
             HyperOutput::Released {
@@ -209,6 +228,39 @@ pub(crate) fn reset() {
     });
     if forwarded {
         inject(&release_inputs(true, false));
+    }
+}
+
+/// 输入桌面切换后（主线程）：回到本会话能访问的桌面时，结束安全桌面（管理员授权框、锁屏）期间钩子收不到抬起的按住，
+/// 放开补按的修饰键，免得之后打字都带着修饰键。切到安全桌面时打不开输入桌面，不处理：那时注入按键不会生效。
+pub(crate) fn desktop_switched() {
+    if lock().is_none() {
+        return;
+    }
+    // SAFETY: 只试着打开当前输入桌面，打开了随即关闭。
+    let ours = unsafe {
+        OpenInputDesktop(DESKTOP_CONTROL_FLAGS(0), false, DESKTOP_ACCESS_FLAGS(0))
+            .map(|desk| CloseDesktop(desk))
+            .is_ok()
+    };
+    log::info!("hyper: 输入桌面切换 back={ours}");
+    if ours {
+        reset();
+    }
+}
+
+/// 主线程：前台换成了进程 `pid` 的窗口。本程序没以管理员身份运行时，管理员窗口在前台期间钩子收不到任何按键，
+/// 这期间松开 Hyper 键会被漏掉：按住时换成这样的窗口就记下，换回普通窗口时结束按住并放开补按的修饰键
+/// （若其实还按着，键的自动重复会重新按住）。
+pub(crate) fn foreground_changed(pid: u32) {
+    if !lock().as_ref().is_some_and(|h| h.state.held() || h.blind) {
+        return;
+    }
+    let blind = !hookrt::self_elevated() && hookrt::elevated(pid);
+    let missed = lock().as_mut().is_some_and(|h| h.foreground_changed(blind));
+    if missed {
+        log::info!("hyper: 按住期间管理员窗口在前台，回来后结束按住");
+        reset();
     }
 }
 
@@ -307,6 +359,27 @@ mod tests {
     fn hyper_vk_for_key() {
         assert_eq!(hyper_vk(HyperKey::CapsLock), 0x14);
         assert_eq!(hyper_vk(HyperKey::RightCtrl), 0xA3);
+    }
+
+    /// 按住时前台换成管理员窗口（钩子收不到它的按键），换回普通窗口时结束按住；没按住时不记。
+    #[test]
+    fn hold_across_elevated_foreground_ends_on_return() {
+        let mut h = Hyper {
+            key: HyperKey::CapsLock,
+            rules: HyperRules::default(),
+            state: HyperState::default(),
+            yielding: false,
+            pressed: Vec::new(),
+            blind: false,
+        };
+        assert!(!h.foreground_changed(true));
+        assert!(!h.foreground_changed(false));
+        h.state.step(HyperInput::HyperDown, &h.rules);
+        assert!(!h.foreground_changed(false));
+        assert!(!h.foreground_changed(true));
+        assert!(!h.foreground_changed(true));
+        assert!(h.foreground_changed(false));
+        assert!(!h.foreground_changed(false));
     }
 
     #[test]

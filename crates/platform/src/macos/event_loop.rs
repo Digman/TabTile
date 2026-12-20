@@ -161,6 +161,13 @@ define_class!(
             dispatch(Event::Reopen);
             false
         }
+
+        /// 系统发起的退出（注销、关机、退出苹果事件）结束进程前，`run` 之后的清理不会执行：
+        /// 在这里撤掉 Hyper Key 的键位映射，免得它留给登录窗口与其他账户。
+        #[unsafe(method(applicationWillTerminate:))]
+        fn will_terminate(&self, _note: &NSNotification) {
+            super::hyper::release();
+        }
     }
 );
 

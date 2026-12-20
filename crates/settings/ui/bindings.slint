@@ -22,6 +22,10 @@ export struct HyperRow {
     // 选了大写锁定时才显示“单独按下”行。
     show-tap: bool,
     tap-label: string,
+    // macOS 选了键时才显示“中转键”行，下方说明它的用途。
+    show-relay: bool,
+    relay-label: string,
+    relay-note: string,
 }
 
 export component BindingsPage inherits Rectangle {
@@ -30,13 +34,16 @@ export component BindingsPage inherits Rectangle {
     in property <[int]> category-counts;
     in property <bool> enabled;
     in property <HyperRow> hyper;
-    // Hyper Key 与“单独按下”两个下拉的选项与当前项；改选时回报新下标。
+    // Hyper Key、“单独按下”与“中转键”三个下拉的选项与当前项；改选时回报新下标。
     in property <[string]> hyper-choices;
     in-out property <int> hyper-index;
     in property <[string]> hyper-tap-choices;
     in-out property <int> hyper-tap-index;
+    in property <[string]> hyper-relay-choices;
+    in-out property <int> hyper-relay-index;
     callback hyper-selected(int);
     callback hyper-tap-selected(int);
+    callback hyper-relay-selected(int);
     in-out property <string> query;
     // 外层滚动区的内容位置（向下滚动为负）与最大滚动距离。
     in-out property <length> scroll-y;
@@ -98,6 +105,21 @@ export component BindingsPage inherits Rectangle {
                         model: root.hyper-tap-choices;
                         current-index <=> root.hyper-tap-index;
                         selected => { root.hyper-tap-selected(self.current-index); }
+                    }
+                }
+            }
+            if root.hyper.show-relay: SettingRow {
+                label: root.hyper.relay-label;
+                note: root.hyper.relay-note;
+                VerticalLayout {
+                    alignment: center;
+                    PopupButton {
+                        name: root.hyper.relay-label;
+                        enabled: root.enabled;
+                        width: 160px;
+                        model: root.hyper-relay-choices;
+                        current-index <=> root.hyper-relay-index;
+                        selected => { root.hyper-relay-selected(self.current-index); }
                     }
                 }
             }

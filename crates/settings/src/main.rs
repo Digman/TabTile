@@ -19,7 +19,7 @@ use tabtile_core::app_info::{REPO_URL, releases_url};
 use tabtile_core::binding::{BindingTarget, binding, set_binding_localized as set_binding};
 use tabtile_core::config::{Config, Language, to_json_string};
 use tabtile_core::custom::{CustomSize, TargetDisplay};
-use tabtile_core::hyper::{HyperKey, TapAction};
+use tabtile_core::hyper::{HyperKey, HyperRelay, TapAction};
 use tabtile_core::i18n::{self, Label, Lang};
 use tabtile_core::layout::RepeatMode;
 use tabtile_core::switcher::{AppScope, OverlayPosition};
@@ -39,7 +39,8 @@ use model::{
 };
 use model::{
     HyperChange, convert_prompt, disable_hyper, enable_hyper, hyper_change, hyper_choice_label,
-    hyper_choices, hyper_desc, hyper_status_reason, hyper_status_text, kept_notice, set_hyper_tap,
+    hyper_choices, hyper_desc, hyper_status_reason, hyper_status_text, kept_notice,
+    set_hyper_relay, set_hyper_tap,
 };
 use model::{
     add_hover_ignored, adjacent_rows, delete_hover_ignored, display_boxes, display_rows, drag_hint,
@@ -775,7 +776,16 @@ impl App {
             reason: hyper_status_reason(status, m.lang).into(),
             show_tap: m.cfg.hyper.key == Some(HyperKey::CapsLock),
             tap_label: i18n::HYPER_TAP.text(m.lang).into(),
+            show_relay: !windows && m.cfg.hyper.key.is_some(),
+            relay_label: i18n::HYPER_RELAY.text(m.lang).into(),
+            relay_note: i18n::HYPER_RELAY_NOTE.text(m.lang).into(),
         });
+        let relays = HyperRelay::ALL.map(|r| r.label().into()).to_vec();
+        if let Some(model) = sync_rows(&ui.get_hyper_relay_choices(), relays) {
+            ui.set_hyper_relay_choices(model);
+        }
+        let relay = HyperRelay::ALL.iter().position(|&r| r == m.cfg.hyper.relay);
+        ui.set_hyper_relay_index(relay.map_or(0, |i| i32::try_from(i).unwrap_or(0)));
         let taps = texts(vec![i18n::HYPER_TAP_CAPS, i18n::HYPER_TAP_NOTHING]);
         if let Some(model) = sync_rows(&ui.get_hyper_tap_choices(), taps) {
             ui.set_hyper_tap_choices(model);
@@ -1339,6 +1349,11 @@ fn main() -> Result<(), slint::PlatformError> {
             TapAction::Nothing
         };
         with_app(|a| a.edit(move |c| set_hyper_tap(c, tap)));
+    });
+    ui.on_hyper_relay_selected(|i| {
+        if let Some(&relay) = usize::try_from(i).ok().and_then(|i| HyperRelay::ALL.get(i)) {
+            with_app(|a| a.edit(move |c| set_hyper_relay(c, relay)));
+        }
     });
     ui.on_hyper_dialog_confirm(|| with_app(|a| a.answer_hyper(true)));
     ui.on_hyper_dialog_cancel(|| with_app(|a| a.answer_hyper(false)));
