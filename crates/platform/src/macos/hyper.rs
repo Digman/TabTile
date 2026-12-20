@@ -168,7 +168,7 @@ fn write_mappings(list: &[Mapping]) -> bool {
 /// 写入自己的映射：先写恢复记录（含被顶掉的别的映射），再整表写入。有键盘单独设置了映射时不写。返回是否成功。
 fn map(key: HyperKey, relay: HyperRelay) -> bool {
     let existing = match read_mappings(ours(key, relay)) {
-        Some(Tables::Shared(list)) => list,
+        Some(Tables::Shared { base, .. }) => base,
         Some(Tables::PerKeyboard) => {
             log::warn!("hyper: 有键盘单独设置了键位映射，不写入");
             return false;
@@ -191,7 +191,7 @@ fn map(key: HyperKey, relay: HyperRelay) -> bool {
 /// 有键盘单独设置了映射时同样不写（整表写回会把它复制到所有键盘），记录留着。
 fn restore(r: Record) {
     let existing = match read_mappings(r.ours) {
-        Some(Tables::Shared(list)) => list,
+        Some(Tables::Shared { base, .. }) => base,
         Some(Tables::PerKeyboard) => {
             log::warn!("hyper: 有键盘单独设置了键位映射，暂不撤销，留待下次启动");
             return;
@@ -384,7 +384,7 @@ pub(crate) fn health() -> HyperStatus {
         return HyperStatus::Active;
     }
     match read_mappings(ours(key, relay)) {
-        Some(Tables::Shared(list)) if list.contains(&ours(key, relay)) => HyperStatus::Active,
+        Some(Tables::Shared { applied: true, .. }) => HyperStatus::Active,
         Some(Tables::PerKeyboard) => HyperStatus::PerKeyboardMapping,
         _ => HyperStatus::MappingLost,
     }

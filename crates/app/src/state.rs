@@ -19,7 +19,8 @@ pub trait HotkeyHost {
     fn register(&mut self, id: u32, sc: &Shortcut) -> Result<(), HotkeyError>;
     /// 注销本程序注册的全部快捷键。
     fn unregister_all(&mut self);
-    /// 设置 Hyper Key 的拦截策略（`None` 为关闭）；`Some` 时返回拦截层是否在运行。
+    /// 设置 Hyper Key 的拦截策略（`None` 为关闭）；`Some` 时返回 ✦ 快捷键是否交给拦截层处理（拦截层没在运行，
+    /// 或 macOS 的键位映射没写成时为 false，调用方把 ✦ 快捷键照常注册为系统热键）。
     fn set_hyper(&mut self, policy: Option<HyperPolicy>) -> bool;
 }
 
