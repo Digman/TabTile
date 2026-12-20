@@ -19,36 +19,51 @@ pub struct Record {
 /// `hidutil property --get UserKeyMapping` 读到的映射表。
 #[derive(Debug, PartialEq, Eq)]
 pub enum Tables {
-    /// 各键盘服务的表相同（不计条目顺序）：整表写入不会改动别的软件的设置。
+    /// 各键盘的表相同：整表写入不会改动别的软件的设置。内容为各服务已有条目的并集（合并时的底表）。
     Shared(Vec<Mapping>),
     /// 有软件给某个键盘单独设置了映射：整表写入会把它复制到所有键盘，所以不写（用户 2026-12-20 决定）。
     PerKeyboard,
 }
 
-/// 解析 `hidutil property --get UserKeyMapping` 的输出。输出按键盘服务逐行列出各自的表（`(null)`、空表或若干
-/// `{ … }` 条目，数值为十进制；读不出两个字段的条目跳过）；`(null)` 的服务（非键盘服务）不参与比较。
-/// 没有服务列表时整段当作一张表。
-pub fn parse(text: &str) -> Tables {
-    let tables: Vec<Vec<Mapping>> = if text.contains("UserKeyMapping") {
-        text.split("UserKeyMapping")
-            .skip(1)
-            .filter(|value| !value.trim_start().starts_with("(null)"))
-            .map(entries)
-            .collect()
-    } else {
-        vec![entries(text)]
-    };
-    let sorted = |t: &[Mapping]| {
-        let mut t = t.to_vec();
+/// 解析 `hidutil property --get UserKeyMapping` 的两份输出：`all` 为全部服务，`keyboards` 为键盘服务
+/// （按用途页 1、用途 6 筛选）。输出按服务逐行列出各自的表（`(null)`、空表或若干 `{ … }` 条目，数值为十进制；
+/// 读不出两个字段的条目跳过），没有服务列表时整段当作一张表。
+///
+/// 合并的底表取全部服务已有条目的并集：虚拟机实测全局写入落在内核服务上，键盘服务一直是 `(null)`。
+/// 是否按键盘单独设置只看键盘服务：`(null)` 按空表比较（从没写过的键盘），去掉 TabTile 自己的 `ours`
+/// （后接入的键盘可能没有它）后不计顺序地比较。
+pub fn parse(all: &str, keyboards: &str, ours: Mapping) -> Tables {
+    let mut union: Vec<Mapping> = Vec::new();
+    for m in services(all).into_iter().flatten().flatten() {
+        if !union.contains(&m) {
+            union.push(m);
+        }
+    }
+    let others = |table: Option<Vec<Mapping>>| {
+        let mut t: Vec<Mapping> = table
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|m| *m != ours)
+            .collect();
         t.sort_by_key(|m| (m.src, m.dst));
         t
     };
-    match tables.split_first() {
-        None => Tables::Shared(Vec::new()),
-        Some((first, rest)) if rest.iter().all(|t| sorted(t) == sorted(first)) => {
-            Tables::Shared(first.clone())
-        }
-        Some(_) => Tables::PerKeyboard,
+    let mut tables = services(keyboards).into_iter().map(others);
+    let first = tables.next().unwrap_or_default();
+    if tables.all(|t| t == first) {
+        Tables::Shared(union)
+    } else {
+        Tables::PerKeyboard
+    }
+}
+
+/// 各服务的表，`(null)` 为 `None`；没有服务列表时整段当作一个服务。
+fn services(text: &str) -> Vec<Option<Vec<Mapping>>> {
+    let table = |value: &str| (!value.trim_start().starts_with("(null)")).then(|| entries(value));
+    if text.contains("UserKeyMapping") {
+        text.split("UserKeyMapping").skip(1).map(table).collect()
+    } else {
+        vec![table(text)]
     }
 }
 
@@ -192,57 +207,88 @@ mod tests {
         dst: 0x700000029,
     };
 
-    /// `hidutil property --get UserKeyMapping` 的三种输出：未设置、空表、有条目（数值为十进制）。
+    /// 按服务拼出 `hidutil property --get UserKeyMapping` 的输出：`None` 为 `(null)`，空切片为空表。
+    fn out(services: &[(&str, Option<&[Mapping]>)]) -> String {
+        let mut text = String::from("RegistryID  Key                   Value\n");
+        for (id, table) in services {
+            let value = match table {
+                None => "(null)".to_owned(),
+                Some(items) => {
+                    let entries: Vec<String> = items
+                        .iter()
+                        .map(|m| {
+                            format!(
+                                "        {{\n        HIDKeyboardModifierMappingDst = {};\n        HIDKeyboardModifierMappingSrc = {};\n    }}",
+                                m.dst, m.src
+                            )
+                        })
+                        .collect();
+                    format!("(\n{}\n)", entries.join(",\n"))
+                }
+            };
+            text.push_str(&format!("{id}   UserKeyMapping   {value}\n"));
+        }
+        text
+    }
+
+    /// 没有服务列表的输出（未设置、空表、有条目，数值为十进制）整段当作一张表。
     #[test]
-    fn parse_hidutil_output() {
-        assert_eq!(parse("(null)"), Tables::Shared(vec![]));
-        assert_eq!(parse("(\n)"), Tables::Shared(vec![]));
+    fn parse_single_table_output() {
+        assert_eq!(parse("(null)", "(null)", OURS), Tables::Shared(vec![]));
+        assert_eq!(parse("(\n)", "(\n)", OURS), Tables::Shared(vec![]));
         let text = "(\n        {\n        HIDKeyboardModifierMappingDst = 30064771181;\n        HIDKeyboardModifierMappingSrc = 30064771129;\n    }\n)";
-        assert_eq!(parse(text), Tables::Shared(vec![OURS]));
+        assert_eq!(parse(text, text, OTHER), Tables::Shared(vec![OURS]));
         let two = format!(
             "(\n    {{\n    HIDKeyboardModifierMappingDst = {};\n    HIDKeyboardModifierMappingSrc = {};\n}},\n    {{\n    HIDKeyboardModifierMappingSrc = {};\n    HIDKeyboardModifierMappingDst = {};\n}}\n)",
             OTHER.dst, OTHER.src, OURS.src, OURS.dst
         );
-        assert_eq!(parse(&two), Tables::Shared(vec![OTHER, OURS]));
-        // 实际输出（macOS 虚拟机实测）：每个键盘服务一行，同一张表重复出现，非键盘服务为 (null)，不参与比较。
-        let entry = format!(
-            "(\n        {{\n        HIDKeyboardModifierMappingDst = {};\n        HIDKeyboardModifierMappingSrc = {};\n    }}\n)",
-            OTHER.dst, OTHER.src
-        );
-        let table = format!(
-            "RegistryID  Key                   Value\n10000018b   UserKeyMapping   {entry}\n7cf641c6000001   UserKeyMapping   (null)\n1000001c2   UserKeyMapping   {entry}\n"
-        );
-        assert_eq!(parse(&table), Tables::Shared(vec![OTHER]));
+        assert_eq!(parse(&two, &two, OURS), Tables::Shared(vec![OTHER, OURS]));
     }
 
-    /// 有软件给某个键盘单独设置了映射（本机实测：只有一个虚拟键盘服务有条目，其余为空表）时不算共用的表；
-    /// 只是条目顺序不同仍算相同。
+    /// 虚拟机实测：全局写入落在内核服务上，键盘服务一直是 (null)；合并的底表取各服务已有条目的并集。
     #[test]
-    fn per_keyboard_tables_are_detected() {
-        let table = |items: &[Mapping]| {
-            let entries: Vec<String> = items
-                .iter()
-                .map(|m| {
-                    format!(
-                        "    {{\n    HIDKeyboardModifierMappingDst = {};\n    HIDKeyboardModifierMappingSrc = {};\n}}",
-                        m.dst, m.src
-                    )
-                })
-                .collect();
-            format!("(\n{}\n)", entries.join(",\n"))
-        };
-        let one = table(&[OTHER]);
-        let host = format!(
-            "RegistryID  Key                   Value\n10000075d   UserKeyMapping   (\n)\n100021866   UserKeyMapping   {one}\n100000a8b   UserKeyMapping   (\n)\n"
-        );
-        assert_eq!(parse(&host), Tables::PerKeyboard);
-        let (ab, ba) = (table(&[OTHER, OURS]), table(&[OURS, OTHER]));
-        let reordered = format!(
-            "RegistryID  Key                   Value\n1000001   UserKeyMapping   {ab}\n1000002   UserKeyMapping   {ba}\n7cf641c6000001   UserKeyMapping   (null)\n"
-        );
-        assert_eq!(parse(&reordered), Tables::Shared(vec![OTHER, OURS]));
+    fn global_table_held_by_non_keyboard_services() {
+        let all = out(&[
+            ("10000018b", Some(&[OTHER])),
+            ("7cf641c6000001", None),
+            ("1000001c2", Some(&[OTHER])),
+        ]);
+        let keyboards = out(&[("7cf641c6000001", None)]);
+        assert_eq!(parse(&all, &keyboards, OURS), Tables::Shared(vec![OTHER]));
     }
 
+    /// 本机实测：两个键盘服务的表相同、非键盘服务为空表，不算按键盘单独设置。
+    #[test]
+    fn keyboards_agreeing_is_shared() {
+        let all = out(&[
+            ("10000075d", Some(&[])),
+            ("100021866", Some(&[OTHER])),
+            ("100000bf0", Some(&[OTHER])),
+        ]);
+        let keyboards = out(&[("100021866", Some(&[OTHER])), ("100000bf0", Some(&[OTHER]))]);
+        assert_eq!(parse(&all, &keyboards, OURS), Tables::Shared(vec![OTHER]));
+    }
+
+    /// 键盘之间的表不同即按键盘单独设置：从没写过的键盘（(null)）按空表比较，所以只给一个键盘设了映射也能认出。
+    #[test]
+    fn keyboards_differing_is_per_keyboard() {
+        let all = out(&[("1", Some(&[OTHER])), ("2", None)]);
+        let keyboards = all.clone();
+        assert_eq!(parse(&all, &keyboards, OURS), Tables::PerKeyboard);
+        let all = out(&[("1", Some(&[OTHER])), ("2", Some(&[ESC]))]);
+        assert_eq!(parse(&all, &all, OURS), Tables::PerKeyboard);
+    }
+
+    /// 只差在 TabTile 自己那一条（如后接入的键盘没有它）或条目顺序时，仍算相同。
+    #[test]
+    fn own_entry_and_order_differences_are_ignored() {
+        let all = out(&[("1", Some(&[OURS])), ("2", None)]);
+        assert_eq!(parse(&all, &all, OURS), Tables::Shared(vec![OURS]));
+        let all = out(&[("1", Some(&[OURS, OTHER])), ("2", Some(&[OTHER]))]);
+        assert_eq!(parse(&all, &all, OURS), Tables::Shared(vec![OURS, OTHER]));
+        let all = out(&[("1", Some(&[OTHER, ESC])), ("2", Some(&[ESC, OTHER]))]);
+        assert_eq!(parse(&all, &all, OURS), Tables::Shared(vec![OTHER, ESC]));
+    }
     /// 自己写入的条目的恢复记录。
     fn ours_record(displaced: Option<u64>) -> Record {
         Record {

@@ -72,6 +72,8 @@ struct Hyper {
     tap: Option<(CFRetained<CFMachPort>, CFRetained<CFRunLoopSource>)>,
     /// 例外应用在前台而让出中（映射已撤掉、拦截已停用）。
     yielded: bool,
+    /// 自己的映射已写入（让出中、拦截没建成或写入失败时为 false）。
+    mapped: bool,
 }
 
 thread_local! {
@@ -117,24 +119,32 @@ fn remove_record() {
     }
 }
 
-/// 读取当前的系统映射表；`hidutil` 运行失败时为 `None`。
-fn read_mappings() -> Option<Tables> {
-    match Command::new("/usr/bin/hidutil")
-        .args(["property", "--get", "UserKeyMapping"])
-        .output()
-    {
-        Ok(out) if out.status.success() => {
-            Some(hidmap::parse(&String::from_utf8_lossy(&out.stdout)))
+/// 读取当前的系统映射表：全部服务与键盘服务各读一次（见 `hidmap::parse`），`ours` 为自己的条目（比较各键盘时
+/// 不计它）。`hidutil` 运行失败时为 `None`。
+fn read_mappings(ours: Mapping) -> Option<Tables> {
+    let get = |matching: Option<&str>| {
+        let mut cmd = Command::new("/usr/bin/hidutil");
+        cmd.arg("property");
+        if let Some(m) = matching {
+            cmd.args(["--matching", m]);
         }
-        Ok(out) => {
-            log::error!("hyper: 读取键位映射失败：{}", out.status);
-            None
+        match cmd.args(["--get", "UserKeyMapping"]).output() {
+            Ok(out) if out.status.success() => {
+                Some(String::from_utf8_lossy(&out.stdout).into_owned())
+            }
+            Ok(out) => {
+                log::error!("hyper: 读取键位映射失败：{}", out.status);
+                None
+            }
+            Err(e) => {
+                log::error!("hyper: 运行 hidutil 失败：{e}");
+                None
+            }
         }
-        Err(e) => {
-            log::error!("hyper: 运行 hidutil 失败：{e}");
-            None
-        }
-    }
+    };
+    let all = get(None)?;
+    let keyboards = get(Some(r#"{"PrimaryUsagePage":1,"PrimaryUsage":6}"#))?;
+    Some(hidmap::parse(&all, &keyboards, ours))
 }
 
 /// 整表写入系统映射表，返回是否成功。
@@ -157,7 +167,7 @@ fn write_mappings(list: &[Mapping]) -> bool {
 
 /// 写入自己的映射：先写恢复记录（含被顶掉的别的映射），再整表写入。有键盘单独设置了映射时不写。返回是否成功。
 fn map(key: HyperKey, relay: HyperRelay) -> bool {
-    let existing = match read_mappings() {
+    let existing = match read_mappings(ours(key, relay)) {
         Some(Tables::Shared(list)) => list,
         Some(Tables::PerKeyboard) => {
             log::warn!("hyper: 有键盘单独设置了键位映射，不写入");
@@ -180,7 +190,7 @@ fn map(key: HyperKey, relay: HyperRelay) -> bool {
 /// 按记录撤掉映射条目并补回被顶掉的映射；写回成功（或本就不需要改）才删记录，否则留给下次启动的 `recover`。
 /// 有键盘单独设置了映射时同样不写（整表写回会把它复制到所有键盘），记录留着。
 fn restore(r: Record) {
-    let existing = match read_mappings() {
+    let existing = match read_mappings(r.ours) {
         Some(Tables::Shared(list)) => list,
         Some(Tables::PerKeyboard) => {
             log::warn!("hyper: 有键盘单独设置了键位映射，暂不撤销，留待下次启动");
@@ -215,13 +225,14 @@ pub(crate) fn recover() {
     }
 }
 
-/// 设置策略；`None` 为关闭（撤映射、拆拦截），返回 true。`Some` 时返回拦截是否在运行（创建失败为 false，
-/// 此时不写映射，调用方把 ✦ 快捷键照常注册）。拦截只在不存在时创建，让出 / 恢复只开关，保证录制拦截始终排在它前面。
+/// 设置策略；`None` 为关闭（撤映射、拆拦截），返回 true。`Some` 时返回 ✦ 快捷键是否交给拦截处理（见 `routes`；
+/// 拦截没建成或映射没写成时为 false，调用方把 ✦ 快捷键照常注册）。上次没写成的映射在每次设置时重试。
+/// 拦截只在不存在时创建，让出 / 恢复只开关，保证录制拦截始终排在它前面。
 pub(crate) fn set_policy(policy: Option<HyperPolicy>) -> bool {
     let prev = HYPER.with_borrow_mut(Option::take);
     let Some(policy) = policy else {
         if let Some(h) = prev {
-            if !h.yielded && h.tap.is_some() {
+            if h.mapped {
                 unmap(h.key, h.relay);
             }
             if let Some((tap, source)) = h.tap {
@@ -238,7 +249,7 @@ pub(crate) fn set_policy(policy: Option<HyperPolicy>) -> bool {
     let yielded = yields(rule);
     let (tap, old_mapped, state) = match prev {
         Some(h) => {
-            let mapped = (!h.yielded && h.tap.is_some()).then_some((h.key, h.relay));
+            let mapped = h.mapped.then_some((h.key, h.relay));
             // 换键、换中转键或让出状态变化时按住状态作废。
             let state = if h.key == policy.key && h.relay == policy.relay && h.yielded == yielded {
                 h.state
@@ -250,22 +261,22 @@ pub(crate) fn set_policy(policy: Option<HyperPolicy>) -> bool {
         None => (None, None, HyperState::default()),
     };
     let tap = tap.or_else(create_tap);
-    let new_mapped = (tap.is_some() && !yielded).then_some((policy.key, policy.relay));
-    if old_mapped != new_mapped {
+    let want = (tap.is_some() && !yielded).then_some((policy.key, policy.relay));
+    let mapped = if old_mapped == want {
+        want.is_some()
+    } else {
         if let Some((k, r)) = old_mapped {
             unmap(k, r);
         }
-        if let Some((k, r)) = new_mapped {
-            map(k, r);
-        }
-    }
+        want.is_some_and(|(k, r)| map(k, r))
+    };
     if let Some((t, _)) = &tap {
         CGEvent::tap_enable(t, !yielded);
         if yielded {
             log::info!("hyper: 例外应用 {front} 在前台，让出");
         }
     }
-    let running = tap.is_some();
+    let routed = routes(tap.is_some(), yielded, mapped);
     HYPER.with_borrow_mut(|h| {
         *h = Some(Hyper {
             key: policy.key,
@@ -274,9 +285,16 @@ pub(crate) fn set_policy(policy: Option<HyperPolicy>) -> bool {
             state,
             tap,
             yielded,
+            mapped,
         })
     });
-    running
+    routed
+}
+
+/// ✦ 快捷键是否交给拦截处理：拦截在运行，且映射已写入或正让出。映射没写成时为 false，调用方照常注册系统热键，
+/// 按住四个修饰键仍能触发。
+fn routes(tap: bool, yielded: bool, mapped: bool) -> bool {
+    tap && (yielded || mapped)
 }
 
 /// 退出前撤掉映射、拆掉拦截。
@@ -287,12 +305,13 @@ pub(crate) fn release() {
 /// 前台应用变化（或例外表更新）时重新判定让出：例外应用在前台（不论是否全屏，规则为“从不”的除外）就撤映射、
 /// 停用拦截；离开后写回映射、启用拦截。
 pub(crate) fn reevaluate() {
-    let Some((key, relay, yielded, tap)) = HYPER.with_borrow(|h| {
+    let Some((key, relay, yielded, mapped, tap)) = HYPER.with_borrow(|h| {
         h.as_ref().map(|h| {
             (
                 h.key,
                 h.relay,
                 h.yielded,
+                h.mapped,
                 h.tap.as_ref().map(|(t, _)| t.clone()),
             )
         })
@@ -307,18 +326,23 @@ pub(crate) fn reevaluate() {
     if should == yielded {
         return;
     }
-    if should {
+    let mapped = if should {
         CGEvent::tap_enable(&tap, false);
-        unmap(key, relay);
+        if mapped {
+            unmap(key, relay);
+        }
         log::info!("hyper: 例外应用 {front} 在前台，让出");
+        false
     } else {
-        map(key, relay);
+        let mapped = map(key, relay);
         CGEvent::tap_enable(&tap, true);
         log::info!("hyper: 离开例外应用，恢复");
-    }
+        mapped
+    };
     HYPER.with_borrow_mut(|h| {
         if let Some(h) = h.as_mut() {
             h.yielded = should;
+            h.mapped = mapped;
             h.state = HyperState::default();
         }
     });
@@ -359,7 +383,7 @@ pub(crate) fn health() -> HyperStatus {
     if yielded {
         return HyperStatus::Active;
     }
-    match read_mappings() {
+    match read_mappings(ours(key, relay)) {
         Some(Tables::Shared(list)) if list.contains(&ours(key, relay)) => HyperStatus::Active,
         Some(Tables::PerKeyboard) => HyperStatus::PerKeyboardMapping,
         _ => HyperStatus::MappingLost,
@@ -406,6 +430,16 @@ fn remove_tap(tap: &CFMachPort, source: &CFRunLoopSource) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 映射没写成（有键盘单独设置了映射、hidutil 失败）时不接管 ✦ 快捷键，调用方照常注册系统热键；
+    /// 让出中仍算接管（例外应用在前台，本来就不处理）；拦截没建成时不接管。
+    #[test]
+    fn routes_hotkeys_only_with_mapping_or_while_yielded() {
+        assert!(routes(true, false, true));
+        assert!(!routes(true, false, false));
+        assert!(routes(true, true, false));
+        assert!(!routes(false, false, false));
+    }
 
     /// 各中转键的 HID 用法值与 Carbon 键码（F17–F20 的用法值连续，键码不连续）。
     #[test]
