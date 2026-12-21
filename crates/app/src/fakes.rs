@@ -448,9 +448,13 @@ impl crate::state::RecordHost for FakeHost {
 }
 
 impl HotkeyHost for FakeHost {
-    fn register(&mut self, id: u32, _sc: &Shortcut) -> Result<(), HotkeyError> {
+    /// 切换器正占着的组合注册不上，与系统一致。
+    fn register(&mut self, id: u32, sc: &Shortcut) -> Result<(), HotkeyError> {
         if let Some((_, e)) = self.fail.iter().find(|(i, _)| *i == id) {
             return Err(e.clone());
+        }
+        if self.switcher_triggers.iter().any(|t| t.shortcut == *sc) {
+            return Err(HotkeyError::Occupied);
         }
         self.registered.push(id);
         Ok(())

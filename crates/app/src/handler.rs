@@ -889,6 +889,10 @@ impl AppHandler {
         self.switcher.cancel(host);
         let had_thumbnails = uses_thumbnails(&self.cfg);
         self.state.lang = configured_language(cfg.language);
+        // 布局快捷键先注册、切换器组合后设置：组合从切换器换给布局动作时，先放开切换器的旧组合，否则注册不上。
+        if self.cfg.switcher.sets != cfg.switcher.sets {
+            host.set_switcher_hotkeys(&[]);
+        }
         self.cfg = cfg;
         self.resync_all(host);
         host.set_menu_icon_visible(self.cfg.menu_icon || self.force_menu_icon);
@@ -2638,6 +2642,37 @@ mod ipc_tests {
             sent.last(),
             Some((1, ServerMsg::State { ack: Some(7), .. }))
         ));
+    }
+
+    /// 布局动作与切换器互换组合后两边都生效：切换器先放开旧组合，布局动作才注册得上。
+    #[test]
+    fn apply_swaps_combo_with_switcher() {
+        let mut old = with_move_up("ctrl+alt+shift+k");
+        old.switcher.sets[0].shortcut = sc("ctrl+alt+j");
+        let mut r = Rig::new("apply-swap", old.clone());
+        r.hello(1, Role::Settings);
+        r.sent();
+        let mut new = with_move_up("ctrl+alt+j");
+        new.switcher.sets[0].shortcut = sc("ctrl+alt+shift+k");
+        for cfg in [&new, &old] {
+            r.send(
+                1,
+                ClientMsg::Apply {
+                    seq: 1,
+                    config: to_value(cfg),
+                },
+            );
+            let (_, state) = last_state(&r.sent()).unwrap();
+            assert!(state.conflicts.is_empty(), "{:?}", state.conflicts);
+            let id = crate::state::hotkey_id(Command::Action(Action::MoveUp));
+            assert_eq!(r.host.registered, vec![id]);
+            assert!(
+                r.host
+                    .switcher_triggers
+                    .iter()
+                    .any(|t| t.shortcut == cfg.switcher.sets[0].shortcut)
+            );
+        }
     }
 
     #[test]
