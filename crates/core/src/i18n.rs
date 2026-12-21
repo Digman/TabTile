@@ -422,6 +422,8 @@ messages! {
     untitled_tab(n: usize) => "标签页 {n}", "Tab {n}";
     hyper_desc(key: &str, mods: &str) => "{key} 发送 {mods}，在快捷键中显示为 ✦。", "{key} sends {mods}, shown as ✦ in shortcuts.";
     hyper_modifier_desc(key: &str, mods: &str) => "{key} 发送 {mods}，在快捷键中显示为 ✦。它不再当普通修饰键用，平时的组合键请改按另一侧的同名键。", "{key} sends {mods}, shown as ✦ in shortcuts. It no longer works as a regular modifier; use the same key on the other side for your usual shortcuts.";
+    hyper_win_key_desc(key: &str, mods: &str) => "{key} 发送 {mods}，在快捷键中显示为 ✦。它不再打开开始菜单，Win 组合键（如 Win+E）也用不了，除非键盘上有右 Win 键。", "{key} sends {mods}, shown as ✦ in shortcuts. It no longer opens the Start menu, and Win shortcuts such as Win+E stop working unless your keyboard has a right Win key.";
+    hyper_left_alt_desc(key: &str, mods: &str) => "{key} 发送 {mods}，在快捷键中显示为 ✦。它不再当普通修饰键用，Alt 组合键（如 Alt+Tab）请改按右 Alt；右 Alt 是 AltGr 的键盘布局里没有可替代的键。", "{key} sends {mods}, shown as ✦ in shortcuts. It no longer works as a regular modifier; use Right Alt for Alt shortcuts such as Alt+Tab. On layouts where Right Alt is AltGr, there is no replacement.";
     hyper_off_desc(mods: &str) => "选一个不常用的键当 Hyper Key，按住它等于按住 {mods}。", "Pick a key you rarely use. Holding it acts as {mods}.";
     hyper_convert_prompt(n: usize) => "把 {n} 个布局快捷键换成 ✦+原来的主键？", "Change {n} layout shortcuts to ✦ + their current key?";
     hyper_convert_kept(m: usize, kept: &str) => "有 {m} 个会和别的快捷键撞上，保留原样：{kept}", "{m} would clash with other shortcuts and stay as they are: {kept}";

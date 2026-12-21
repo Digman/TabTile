@@ -449,6 +449,8 @@ pub fn hyper_desc(key: Option<HyperKey>, windows: bool, lang: Lang) -> String {
     let label = hyper_choice_label(key, windows).text(lang);
     match key {
         Some(HyperKey::CapsLock) => lang.hyper_desc(label, mods),
+        Some(HyperKey::LeftCmd) if windows => lang.hyper_win_key_desc(label, mods),
+        Some(HyperKey::LeftAlt) if windows => lang.hyper_left_alt_desc(label, mods),
         Some(_) => lang.hyper_modifier_desc(label, mods),
         None => lang.hyper_off_desc(mods),
     }

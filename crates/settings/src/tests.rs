@@ -2562,6 +2562,25 @@ mod hyper {
         }
     }
 
+    /// Windows 的左 Win 与左 Alt 不能笼统地说“改按另一侧”：多数键盘没有右 Win，右 Alt 在有的布局里是 AltGr。
+    #[test]
+    fn hyper_desc_for_windows_keys_without_a_twin() {
+        for (lang, start, altgr) in [
+            (Lang::Zh, "开始菜单", "AltGr"),
+            (Lang::En, "Start", "AltGr"),
+        ] {
+            let desc = |key| hyper_desc(Some(key), true, lang);
+            let win = desc(HyperKey::LeftCmd);
+            assert!(win.contains(start), "{win}");
+            assert!(
+                !win.contains("另一侧") && !win.contains("other side"),
+                "{win}"
+            );
+            assert!(desc(HyperKey::LeftAlt).contains(altgr));
+            assert!(!desc(HyperKey::LeftCtrl).contains(altgr));
+        }
+    }
+
     /// 确认框里按 Esc 是取消这次改选，不等同第二个按钮（暂不转换 / 保持不变）：关闭时按 Esc 若等同“保持不变”，
     /// 转换记录会被清掉，之后再也换不回去。
     #[test]
