@@ -2795,7 +2795,8 @@ mod hyper {
         let row = ui.get_hyper();
         assert!(row.show_status && row.ok && row.show_tap);
         assert_eq!(row.status, "已启用");
-        assert!(ui.get_binding_rows().iter().any(|r| r.key.as_str() == "✦←"));
+        let left = if cfg!(windows) { "✦+Left" } else { "✦←" };
+        assert!(ui.get_binding_rows().iter().any(|r| r.key.as_str() == left));
 
         // 中转键行只在 macOS 显示：可选 F17–F20，默认停在 F20，改选后写入配置。
         assert_eq!(row.show_relay, !cfg!(windows));
