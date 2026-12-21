@@ -193,6 +193,16 @@ labels! {
     HYPER_RALT => "右 ⌥", "Right ⌥";
     HYPER_RCTRL_MAC => "右 ⌃", "Right ⌃";
     HYPER_RCTRL_WIN => "右 Ctrl", "Right Ctrl";
+    HYPER_RSHIFT_MAC => "右 ⇧", "Right ⇧";
+    HYPER_RSHIFT_WIN => "右 Shift", "Right Shift";
+    HYPER_LCMD => "左 ⌘", "Left ⌘";
+    HYPER_LWIN => "左 Win", "Left Win";
+    HYPER_LALT_MAC => "左 ⌥", "Left ⌥";
+    HYPER_LALT_WIN => "左 Alt", "Left Alt";
+    HYPER_LCTRL_MAC => "左 ⌃", "Left ⌃";
+    HYPER_LCTRL_WIN => "左 Ctrl", "Left Ctrl";
+    HYPER_LSHIFT_MAC => "左 ⇧", "Left ⇧";
+    HYPER_LSHIFT_WIN => "左 Shift", "Left Shift";
     HYPER_STATUS => "状态", "Status";
     HYPER_ACTIVE => "已启用", "Active";
     HYPER_INACTIVE => "未生效", "Not active";
@@ -411,6 +421,7 @@ messages! {
     tab_count(n: usize) => "{n} 个标签页", "{n} tabs";
     untitled_tab(n: usize) => "标签页 {n}", "Tab {n}";
     hyper_desc(key: &str, mods: &str) => "{key} 发送 {mods}，在快捷键中显示为 ✦。", "{key} sends {mods}, shown as ✦ in shortcuts.";
+    hyper_modifier_desc(key: &str, mods: &str) => "{key} 发送 {mods}，在快捷键中显示为 ✦。它不再当普通修饰键用，平时的组合键请改按另一侧的同名键。", "{key} sends {mods}, shown as ✦ in shortcuts. It no longer works as a regular modifier; use the same key on the other side for your usual shortcuts.";
     hyper_off_desc(mods: &str) => "选一个不常用的键当 Hyper Key，按住它等于按住 {mods}。", "Pick a key you rarely use. Holding it acts as {mods}.";
     hyper_convert_prompt(n: usize) => "把 {n} 个布局快捷键换成 ✦+原来的主键？", "Change {n} layout shortcuts to ✦ + their current key?";
     hyper_convert_kept(m: usize, kept: &str) => "有 {m} 个会和别的快捷键撞上，保留原样：{kept}", "{m} would clash with other shortcuts and stay as they are: {kept}";

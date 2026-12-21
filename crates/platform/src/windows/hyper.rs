@@ -1,4 +1,4 @@
-//! Windows 的 Hyper Key：在低级键盘钩子里把选定的键（大写锁定或右 Ctrl）当作 Hyper。按住时命中 TabTile 的 ✦ 快捷键就吞掉并投递；
+//! Windows 的 Hyper Key：在低级键盘钩子里把选定的键（大写锁定或某个修饰键）当作 Hyper。按住时命中 TabTile 的 ✦ 快捷键就吞掉并投递；
 //! 其余按键吞掉后补按 LCtrl、LAlt、LShift、LWin 再注入原键，交给前台应用；松开时放开补按的修饰键，单独点按时按设置补发一次大写锁定。
 //! 注入的事件带 `HYPER_MARK`，钩子见到直接放行。例外应用在前台时（规则为“从不”的除外）这次按住原样放行。
 //!
@@ -91,7 +91,20 @@ fn hyper_vk(key: HyperKey) -> u16 {
         HyperKey::RightCtrl => 0xA3,
         HyperKey::RightAlt => 0xA5,
         HyperKey::RightCmd => 0x5C,
+        HyperKey::RightShift => 0xA1,
+        HyperKey::LeftCmd => 0x5B,
+        HyperKey::LeftAlt => 0xA4,
+        HyperKey::LeftCtrl => 0xA2,
+        HyperKey::LeftShift => 0xA0,
     }
+}
+
+/// 有 AltGr 的键盘布局里，按右 Alt 时系统附带发出的左 Ctrl 的扫描码。
+const ALTGR_CTRL_SCAN: u16 = 0x21D;
+
+/// 这次按键是否为选定的 Hyper 键；AltGr 附带的左 Ctrl 不算。
+fn is_hyper(key: HyperKey, vk: u16, scan: u16) -> bool {
+    vk == hyper_vk(key) && scan != ALTGR_CTRL_SCAN
 }
 
 /// 修饰键（Shift / Ctrl / Alt 及左右各键、两个 Win 键）不进 Hyper 判定。
@@ -283,12 +296,16 @@ pub(crate) fn filter(ev: KeyEvent, extended: bool, recording: bool) -> Filtered 
         let Some(h) = guard.as_mut() else {
             return Filtered::Continue;
         };
-        let input = if ev.vk == hyper_vk(h.key) {
+        let input = if is_hyper(h.key, ev.vk, ev.scan) {
             if ev.down && !h.state.held() && !h.yielding {
                 h.yielding = hookrt::front_rule().is_some_and(|(_, rule)| yields(rule));
             }
             if h.yielding {
                 h.yielding = ev.down;
+                return Filtered::Continue;
+            }
+            // 没经过钩子的按下（如管理员窗口在前台时按的），系统记着它按下了：抬起放行，否则会一直卡住。
+            if !ev.down && !h.state.held() {
                 return Filtered::Continue;
             }
             if ev.down {
@@ -350,6 +367,18 @@ pub(crate) fn filter(ev: KeyEvent, extended: bool, recording: bool) -> Filtered 
 mod tests {
     use super::*;
 
+    /// 选定 `key`、没有按住的初始状态。
+    fn hyper(key: HyperKey) -> Hyper {
+        Hyper {
+            key,
+            rules: HyperRules::default(),
+            state: HyperState::default(),
+            yielding: false,
+            pressed: Vec::new(),
+            blind: false,
+        }
+    }
+
     /// 只比较虚拟键码与是否抬起。
     fn pairs(strokes: &[Stroke]) -> Vec<(u16, bool)> {
         strokes.iter().map(|s| (s.vk, s.up)).collect()
@@ -357,21 +386,42 @@ mod tests {
 
     #[test]
     fn hyper_vk_for_key() {
-        assert_eq!(hyper_vk(HyperKey::CapsLock), 0x14);
-        assert_eq!(hyper_vk(HyperKey::RightCtrl), 0xA3);
+        assert_eq!(
+            HyperKey::choices(true)
+                .iter()
+                .map(|&k| hyper_vk(k))
+                .collect::<Vec<_>>(),
+            [0x14, 0xA3, 0xA1, 0xA2, 0xA4, 0xA0, 0x5B]
+        );
+    }
+
+    /// 有 AltGr 的键盘布局里按右 Alt 时系统附带的左 Ctrl 不算按下 Hyper，否则选左 Ctrl 后 AltGr 打不出字符。
+    #[test]
+    fn altgr_companion_ctrl_is_not_hyper() {
+        assert!(is_hyper(HyperKey::LeftCtrl, 0xA2, 0x1D));
+        assert!(!is_hyper(HyperKey::LeftCtrl, 0xA2, 0x21D));
+        assert!(!is_hyper(HyperKey::LeftCtrl, 0xA3, 0x1D));
+    }
+
+    /// 没经过钩子的按下（管理员窗口在前台时按下、切到普通窗口再松开），抬起要放行：吞掉的话系统会一直当它按着。
+    #[test]
+    fn release_of_unseen_press_passes() {
+        *lock() = Some(hyper(HyperKey::LeftAlt));
+        let up = KeyEvent {
+            vk: 0xA4,
+            scan: 0x38,
+            down: false,
+            time: 0,
+            now_ms: 0,
+        };
+        assert!(matches!(filter(up, false, false), Filtered::Continue));
+        *lock() = None;
     }
 
     /// 按住时前台换成管理员窗口（钩子收不到它的按键），换回普通窗口时结束按住；没按住时不记。
     #[test]
     fn hold_across_elevated_foreground_ends_on_return() {
-        let mut h = Hyper {
-            key: HyperKey::CapsLock,
-            rules: HyperRules::default(),
-            state: HyperState::default(),
-            yielding: false,
-            pressed: Vec::new(),
-            blind: false,
-        };
+        let mut h = hyper(HyperKey::CapsLock);
         assert!(!h.foreground_changed(true));
         assert!(!h.foreground_changed(false));
         h.state.step(HyperInput::HyperDown, &h.rules);

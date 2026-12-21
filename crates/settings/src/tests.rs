@@ -2512,6 +2512,56 @@ mod hyper {
         }
     }
 
+    /// 下拉列出大写锁定与两侧的修饰键，按平台写法显示。
+    #[test]
+    fn hyper_choice_labels_per_platform() {
+        let labels = |windows, lang| {
+            hyper_choices(windows)
+                .into_iter()
+                .map(|k| hyper_choice_label(k, windows).text(lang))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            labels(false, Lang::Zh),
+            [
+                "关闭",
+                "大写锁定",
+                "右 ⌘",
+                "右 ⌥",
+                "右 ⌃",
+                "右 ⇧",
+                "左 ⌘",
+                "左 ⌥",
+                "左 ⌃",
+                "左 ⇧"
+            ]
+        );
+        assert_eq!(
+            labels(true, Lang::En),
+            [
+                "Off",
+                "Caps Lock",
+                "Right Ctrl",
+                "Right Shift",
+                "Left Ctrl",
+                "Left Alt",
+                "Left Shift",
+                "Left Win"
+            ]
+        );
+    }
+
+    /// 选修饰键时说明它不再当普通修饰键用；大写锁定有“单独按下”一行，不写这句。
+    #[test]
+    fn hyper_desc_warns_for_modifiers_only() {
+        for (lang, warn) in [(Lang::Zh, "另一侧"), (Lang::En, "other side")] {
+            let desc = |key| hyper_desc(Some(key), false, lang);
+            assert!(desc(HyperKey::LeftCmd).contains(warn));
+            assert!(desc(HyperKey::RightShift).contains(warn));
+            assert!(!desc(HyperKey::CapsLock).contains(warn));
+        }
+    }
+
     /// 确认框里按 Esc 是取消这次改选，不等同第二个按钮（暂不转换 / 保持不变）：关闭时按 Esc 若等同“保持不变”，
     /// 转换记录会被清掉，之后再也换不回去。
     #[test]

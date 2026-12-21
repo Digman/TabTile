@@ -417,7 +417,7 @@ pub fn hyper_choices(windows: bool) -> Vec<Option<HyperKey>> {
         .collect()
 }
 
-/// 下拉选项的显示名；右 ⌃ 在 Windows 写作“右 Ctrl”。
+/// 下拉选项的显示名：macOS 用符号，Windows 写作 Ctrl / Alt / Shift / Win。
 pub fn hyper_choice_label(key: Option<HyperKey>, windows: bool) -> Label {
     match key {
         None => i18n::HYPER_OFF,
@@ -426,18 +426,30 @@ pub fn hyper_choice_label(key: Option<HyperKey>, windows: bool) -> Label {
         Some(HyperKey::RightAlt) => i18n::HYPER_RALT,
         Some(HyperKey::RightCtrl) if windows => i18n::HYPER_RCTRL_WIN,
         Some(HyperKey::RightCtrl) => i18n::HYPER_RCTRL_MAC,
+        Some(HyperKey::RightShift) if windows => i18n::HYPER_RSHIFT_WIN,
+        Some(HyperKey::RightShift) => i18n::HYPER_RSHIFT_MAC,
+        Some(HyperKey::LeftCmd) if windows => i18n::HYPER_LWIN,
+        Some(HyperKey::LeftCmd) => i18n::HYPER_LCMD,
+        Some(HyperKey::LeftAlt) if windows => i18n::HYPER_LALT_WIN,
+        Some(HyperKey::LeftAlt) => i18n::HYPER_LALT_MAC,
+        Some(HyperKey::LeftCtrl) if windows => i18n::HYPER_LCTRL_WIN,
+        Some(HyperKey::LeftCtrl) => i18n::HYPER_LCTRL_MAC,
+        Some(HyperKey::LeftShift) if windows => i18n::HYPER_LSHIFT_WIN,
+        Some(HyperKey::LeftShift) => i18n::HYPER_LSHIFT_MAC,
     }
 }
 
-/// Hyper Key 下拉下方的说明：选了键时写明它发送的组合与 ✦ 显示，关闭时说明用途。
+/// Hyper Key 下拉下方的说明：选了键时写明它发送的组合与 ✦ 显示，选修饰键时再提醒它不能当普通修饰键用；关闭时说明用途。
 pub fn hyper_desc(key: Option<HyperKey>, windows: bool, lang: Lang) -> String {
     let mods = if windows {
         "Ctrl+Alt+Shift+Win"
     } else {
         "⌃⌥⇧⌘"
     };
+    let label = hyper_choice_label(key, windows).text(lang);
     match key {
-        Some(_) => lang.hyper_desc(hyper_choice_label(key, windows).text(lang), mods),
+        Some(HyperKey::CapsLock) => lang.hyper_desc(label, mods),
+        Some(_) => lang.hyper_modifier_desc(label, mods),
         None => lang.hyper_off_desc(mods),
     }
 }

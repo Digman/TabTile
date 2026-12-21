@@ -17,9 +17,27 @@ pub enum HyperKey {
     RightCmd,
     RightAlt,
     RightCtrl,
+    RightShift,
+    LeftCmd,
+    LeftAlt,
+    LeftCtrl,
+    LeftShift,
 }
 
 impl HyperKey {
+    /// 全部备选键（平台上可选哪些由 `choices` 决定）。
+    pub const ALL: [HyperKey; 9] = [
+        HyperKey::CapsLock,
+        HyperKey::RightCmd,
+        HyperKey::RightAlt,
+        HyperKey::RightCtrl,
+        HyperKey::RightShift,
+        HyperKey::LeftCmd,
+        HyperKey::LeftAlt,
+        HyperKey::LeftCtrl,
+        HyperKey::LeftShift,
+    ];
+
     /// 写入配置的文字。
     pub fn name(self) -> &'static str {
         match self {
@@ -27,32 +45,33 @@ impl HyperKey {
             HyperKey::RightCmd => "right_cmd",
             HyperKey::RightAlt => "right_alt",
             HyperKey::RightCtrl => "right_ctrl",
+            HyperKey::RightShift => "right_shift",
+            HyperKey::LeftCmd => "left_cmd",
+            HyperKey::LeftAlt => "left_alt",
+            HyperKey::LeftCtrl => "left_ctrl",
+            HyperKey::LeftShift => "left_shift",
         }
     }
 
     /// 由配置文字解析；不认识的文字返回 None（是否适用于本平台由 `choices` 判断）。
     pub fn parse(s: &str) -> Option<HyperKey> {
-        [
-            HyperKey::CapsLock,
-            HyperKey::RightCmd,
-            HyperKey::RightAlt,
-            HyperKey::RightCtrl,
-        ]
-        .into_iter()
-        .find(|k| k.name() == s)
+        HyperKey::ALL.into_iter().find(|k| k.name() == s)
     }
 
-    /// 平台上可选的键：Windows 不提供右 ⌘（没有这个键）和右 Alt（很多键盘布局里是 AltGr）。
+    /// 平台上可选的键，平时少用的排在前面：Windows 的 Cmd 即 Win 键，不提供右 Win（多数键盘没有）和右 Alt（很多键盘布局里是 AltGr）。
     pub fn choices(windows: bool) -> &'static [HyperKey] {
         if windows {
-            &[HyperKey::CapsLock, HyperKey::RightCtrl]
-        } else {
             &[
                 HyperKey::CapsLock,
-                HyperKey::RightCmd,
-                HyperKey::RightAlt,
                 HyperKey::RightCtrl,
+                HyperKey::RightShift,
+                HyperKey::LeftCtrl,
+                HyperKey::LeftAlt,
+                HyperKey::LeftShift,
+                HyperKey::LeftCmd,
             ]
+        } else {
+            &HyperKey::ALL
         }
     }
 }
@@ -186,6 +205,48 @@ pub fn yields(rule: Option<NoIntercept>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 大写锁定与左右两侧的修饰键都能当 Hyper Key，平时少用的排在前面（用户 2026-12-21 要求补上左侧修饰键与右 Shift）；
+    /// Windows 不提供右 Alt（很多键盘布局里是 AltGr）和右 Win（多数键盘没有）。
+    #[test]
+    fn key_names_parse_and_choices_per_platform() {
+        for k in HyperKey::ALL {
+            assert_eq!(HyperKey::parse(k.name()), Some(k));
+        }
+        assert_eq!(HyperKey::parse("left_fn"), None);
+        assert_eq!(
+            HyperKey::choices(false)
+                .iter()
+                .map(|k| k.name())
+                .collect::<Vec<_>>(),
+            [
+                "caps_lock",
+                "right_cmd",
+                "right_alt",
+                "right_ctrl",
+                "right_shift",
+                "left_cmd",
+                "left_alt",
+                "left_ctrl",
+                "left_shift",
+            ]
+        );
+        assert_eq!(
+            HyperKey::choices(true)
+                .iter()
+                .map(|k| k.name())
+                .collect::<Vec<_>>(),
+            [
+                "caps_lock",
+                "right_ctrl",
+                "right_shift",
+                "left_ctrl",
+                "left_alt",
+                "left_shift",
+                "left_cmd",
+            ]
+        );
+    }
 
     /// 中转键可选 F17–F20，配置文字为小写、显示为大写，默认 F20（用户 2026-12-20 选定），不认识的文字解析失败。
     #[test]

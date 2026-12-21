@@ -73,7 +73,7 @@ Known limitations:
 
 ## Hyper Key
 
-Choose the key at the top of **Layout shortcuts** in Settings. Hold it and press another key to press that key with ⌃⌥⇧⌘ (Ctrl+Alt+Shift+Win on Windows). Combinations that TabTile uses run its actions; the rest go to the app in front. When Caps Lock is the Hyper Key, tapping it alone can keep its usual job (on macOS this includes switching input sources with Caps Lock), or do nothing.
+Choose the key at the top of **Layout shortcuts** in Settings. Hold it and press another key to press that key with ⌃⌥⇧⌘ (Ctrl+Alt+Shift+Win on Windows). Combinations that TabTile uses run its actions; the rest go to the app in front. When Caps Lock is the Hyper Key, tapping it alone can keep its usual job (on macOS this includes switching input sources with Caps Lock), or do nothing. The modifier keys on either side also work as the Hyper Key. The one you choose stops acting as a regular modifier, so use the same key on the other side for your usual shortcuts and capital letters.
 
 On macOS, TabTile remaps the key in the system key-remapping table to a function key (the relay key: F17–F20, F20 by default) and recognizes that key as the Hyper Key. It restores the key when you turn Hyper Key off or quit TabTile. If another Hyper tool also relays through a function key, give the two tools different relay keys, or each will treat the other's key as its own Hyper Key. While an app from **App exceptions** (such as a virtual machine or remote desktop) is in front, Hyper Key steps aside and the key works as usual.
 

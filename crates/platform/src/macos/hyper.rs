@@ -1,5 +1,5 @@
 //! macOS 的 Hyper Key：用 `hidutil` 把选定的键映射成所选的中转键（F17–F20，默认 F20），再用常开的会话级事件拦截
-//! 把中转键当作 Hyper：命中 TabTile 的 ✦ 快捷键时投递 `Event::Hotkey`，其余按键加上 ⌃⌥⇧⌘ 交给前台应用。
+//! 把中转键当作 Hyper：命中 TabTile 的 ✦ 快捷键时投递 `Event::Hotkey`，其余按键加上 ⌃⌥⇧⌘ 交给前台应用，松开时把修饰键状态放开。
 //!
 //! 映射是整个系统的设置，TabTile 退出后仍会保留：写入前先把恢复记录写到 `hyper.json`，撤掉后再删；
 //! 异常退出留下的记录由下次启动的 `recover` 处理，别的软件对同一个键原有的映射随之恢复。
@@ -44,6 +44,9 @@ fn relay_code(relay: HyperRelay) -> u32 {
     }
 }
 
+/// 左 ⌘ 的 Carbon 键码。
+const LEFT_CMD_CODE: i64 = 55;
+
 /// 选定键的 HID 用法值。
 fn usage(key: HyperKey) -> u64 {
     match key {
@@ -51,6 +54,11 @@ fn usage(key: HyperKey) -> u64 {
         HyperKey::RightCmd => 0x7_0000_00E7,
         HyperKey::RightAlt => 0x7_0000_00E6,
         HyperKey::RightCtrl => 0x7_0000_00E4,
+        HyperKey::RightShift => 0x7_0000_00E5,
+        HyperKey::LeftCmd => 0x7_0000_00E3,
+        HyperKey::LeftAlt => 0x7_0000_00E2,
+        HyperKey::LeftCtrl => 0x7_0000_00E0,
+        HyperKey::LeftShift => 0x7_0000_00E1,
     }
 }
 
@@ -441,6 +449,44 @@ mod tests {
         assert!(!routes(false, false, false));
     }
 
+    /// 转发过 ✦ 组合后松开 Hyper：中转键的抬起改成“修饰键已放开”，否则系统的修饰键状态会停在四个都按着，直到下次按键。
+    #[test]
+    fn forwarded_release_clears_modifier_flags() {
+        let e = CGEvent::new_keyboard_event(None, 90, false).unwrap();
+        // 另一侧真的还按着的修饰键保留；功能键事件自带的 Fn 标志去掉。
+        CGEvent::set_flags(
+            Some(&e),
+            CGEventFlags::MaskShift | CGEventFlags::MaskSecondaryFn,
+        );
+        to_modifiers_released(&e);
+        assert_eq!(CGEvent::r#type(Some(&e)), CGEventType::FlagsChanged);
+        assert_eq!(CGEvent::flags(Some(&e)), CGEventFlags::MaskShift);
+        assert_eq!(
+            CGEvent::integer_value_field(Some(&e), CGEventField::KeyboardEventKeycode),
+            55
+        );
+    }
+
+    /// 各备选键的 HID 用法值（键盘用法页：大写锁定 0x39，左侧 Ctrl / Shift / Alt / Cmd 为 0xE0–0xE3，右侧为 0xE4–0xE7）。
+    #[test]
+    fn key_usage() {
+        let of = |k: HyperKey| (k.name(), usage(k));
+        assert_eq!(
+            HyperKey::ALL.map(of),
+            [
+                ("caps_lock", 0x7_0000_0039),
+                ("right_cmd", 0x7_0000_00E7),
+                ("right_alt", 0x7_0000_00E6),
+                ("right_ctrl", 0x7_0000_00E4),
+                ("right_shift", 0x7_0000_00E5),
+                ("left_cmd", 0x7_0000_00E3),
+                ("left_alt", 0x7_0000_00E2),
+                ("left_ctrl", 0x7_0000_00E0),
+                ("left_shift", 0x7_0000_00E1),
+            ]
+        );
+    }
+
     /// 各中转键的 HID 用法值与 Carbon 键码（F17–F20 的用法值连续，键码不连续）。
     #[test]
     fn relay_usage_and_keycode() {
@@ -450,6 +496,16 @@ mod tests {
         );
         assert_eq!(HyperRelay::ALL.map(relay_code), [64, 79, 80, 90]);
     }
+}
+
+/// 把中转键的抬起改成“左 ⌘ 已放开”的修饰键变化，只留实际还按着的修饰键。转发 ✦ 组合时事件带着四个修饰键，
+/// 系统据此更新修饰键状态，松开时不补这一次的话会一直停在四个都按着，直到下次按键（鼠标拖动、悬停聚焦与其他应用都读它）。
+fn to_modifiers_released(e: &CGEvent) {
+    // 功能键事件自带 Fn 标志，不代表按着 Fn。
+    let flags = CGEvent::flags(Some(e)) & !CGEventFlags::MaskSecondaryFn;
+    CGEvent::set_type(Some(e), CGEventType::FlagsChanged);
+    CGEvent::set_integer_value_field(Some(e), CGEventField::KeyboardEventKeycode, LEFT_CMD_CODE);
+    CGEvent::set_flags(Some(e), flags);
 }
 
 /// 拦截回调（主线程）：中转键为 Hyper 的按下 / 松开；其余按键交给状态机决定放行、吞掉、触发或加修饰键转发。
@@ -530,11 +586,16 @@ unsafe extern "C-unwind" fn on_tap(
             CGEvent::set_flags(Some(e), CGEvent::flags(Some(e)) | all);
             pass
         }
-        Some(HyperOutput::Released { tap, .. }) => {
+        Some(HyperOutput::Released { tap, forwarded }) => {
             if tap {
                 toggle_caps_lock();
             }
-            std::ptr::null_mut()
+            if forwarded {
+                to_modifiers_released(e);
+                pass
+            } else {
+                std::ptr::null_mut()
+            }
         }
     }
 }
