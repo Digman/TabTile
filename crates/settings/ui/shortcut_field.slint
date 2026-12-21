@@ -1,6 +1,46 @@
-// 录制框：显示当前组合，点击开始录制；“清除”把该目标设为未设置（切换器的套不显示）；下方红字显示未生效或未保存的原因。
+// 录制框：显示当前组合，点击开始录制；“清除”把该目标设为未设置（切换器的套不显示）；下方红字显示未生效或未保存的原因，
+// 录到的组合已被别的快捷键占用时，红字下面再给出“交换”和“用到这里”。
 import { Palette } from "std-widgets.slint";
-import { Theme, AlertIcon } from "widgets.slint";
+import { Theme, AlertIcon, TextButton } from "widgets.slint";
+
+// 录制框下方的提示：未生效或录制未保存的原因，以及录到的组合被占用时可用的处理。
+export struct FieldNote {
+    text: string,
+    can-swap: bool,
+    can-take: bool,
+}
+
+// 处理录到的组合被占用：同一时刻只有一个录制框有这种提示，程序知道是哪一个，所以不带参数。
+export global RecordConflict {
+    // 与占用它的快捷键互换。
+    callback swap();
+    // 用到这里，并清除占用它的那个快捷键。
+    callback take();
+}
+
+// 提示的显示：红字（可能含 ✦，所以指定字体），下面靠右排列可用的处理。
+export component NoteView inherits VerticalLayout {
+    in property <FieldNote> note;
+    in property <bool> enabled;
+    in property <TextHorizontalAlignment> align: right;
+    spacing: 2px;
+    Text {
+        text: root.note.text;
+        color: Theme.danger;
+        font-family: Theme.symbol-font;
+        font-size: 12px;
+        horizontal-alignment: root.align;
+        // 占用者可能是用户起的长名称：设为 elide 后，一长串没有空格的字母也能断行，不撑宽整行（同 SettingRow 的标签）。
+        wrap: word-wrap;
+        overflow: elide;
+    }
+    if root.note.can-swap || root.note.can-take: HorizontalLayout {
+        alignment: root.align == TextHorizontalAlignment.right ? LayoutAlignment.end : LayoutAlignment.start;
+        spacing: 4px;
+        if root.note.can-swap: TextButton { text: @tr("交换"); enabled: root.enabled; clicked => { RecordConflict.swap(); } }
+        if root.note.can-take: TextButton { text: @tr("用到这里"); enabled: root.enabled; clicked => { RecordConflict.take(); } }
+    }
+}
 
 // 快捷键列表的一行（布局动作或自定义尺寸）。`header` 为真时在这一行之前显示类别标题（也是该类别卡片的首行），
 // `last` 为该类别卡片的末行；
@@ -17,7 +57,7 @@ export struct ShortcutRow {
     // 当前组合逐个键帽的文字；未绑定为空。
     keys: [string],
     bound: bool,
-    note: string,
+    note: FieldNote,
     recording: bool,
     // 行首小图（布局动作的窗口落点）；其他行为空图。
     icon: image,
@@ -61,7 +101,7 @@ export component ShortcutField inherits VerticalLayout {
     in property <string> key;
     in property <[string]> keys;
     in property <bool> bound;
-    in property <string> note;
+    in property <FieldNote> note;
     in property <bool> recording;
     in property <bool> enabled;
     in property <bool> clearable: true;
@@ -73,7 +113,7 @@ export component ShortcutField inherits VerticalLayout {
     HorizontalLayout {
         alignment: end;
         spacing: 6px;
-        if root.note != "": VerticalLayout {
+        if root.note.text != "": VerticalLayout {
             alignment: center;
             AlertIcon { tint: Theme.danger; size: 16px; }
         }
@@ -165,11 +205,6 @@ export component ShortcutField inherits VerticalLayout {
             }
         }
     }
-    if root.note != "": Text {
-        text: root.note;
-        color: Theme.danger;
-        font-size: 12px;
-        horizontal-alignment: right;
-        wrap: word-wrap;
-    }
+    // 限宽后换行：提示的长短随语言和占用者名称变化，不限宽会把左侧的行名称挤没。
+    if root.note.text != "": NoteView { max-width: 320px; note: root.note; enabled: root.enabled; }
 }

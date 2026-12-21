@@ -737,6 +737,16 @@ msgctxt "ShortcutField"
 msgid "清除"
 msgstr "Clear"
 
+#: ui/shortcut_field.slint:46
+msgctxt "NoteView"
+msgid "交换"
+msgstr "Swap"
+
+#: ui/shortcut_field.slint:47
+msgctxt "NoteView"
+msgid "用到这里"
+msgstr "Use here"
+
 #: ui/switcher.slint:108
 msgctxt "SwitcherPage"
 msgid "切换器"

@@ -3,7 +3,7 @@
 // 编号由常驻程序给出（与布局计算同一排序），本页只按给定顺序画。
 import { Palette } from "std-widgets.slint";
 import { Group, PageHead, SectionTitle, SettingRow, Theme } from "widgets.slint";
-import { ShortcutField } from "shortcut_field.slint";
+import { ShortcutField, FieldNote } from "shortcut_field.slint";
 
 // 示意图里的一块显示器：位置与大小按全部显示器的包围盒归一化（最长边为 1），编号从 1 起。
 export struct DisplayBox {
@@ -21,7 +21,7 @@ export struct DisplayRow {
     key: string,
     keys: [string],
     bound: bool,
-    note: string,
+    note: FieldNote,
     recording: bool,
     connected: bool,
 }

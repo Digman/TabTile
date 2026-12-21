@@ -2,7 +2,7 @@
 import { Button, LineEdit, Switch, Palette } from "std-widgets.slint";
 import { PopupButton } from "popup_button.slint";
 import { Divider, Group, PageHead, SectionTitle, SettingRow, TextButton, Theme } from "widgets.slint";
-import { ShortcutField, KeyCaps } from "shortcut_field.slint";
+import { ShortcutField, KeyCaps, FieldNote, NoteView } from "shortcut_field.slint";
 import { StylePreview } from "style_preview.slint";
 
 // 一套切换快捷键的标签：套名、组合键文字与键帽。
@@ -165,11 +165,11 @@ export component SwitcherPage inherits VerticalLayout {
     in-out property <int> current;
     in property <string> key;
     in property <[string]> keys;
-    in property <string> note;
+    in property <FieldNote> note;
     in property <bool> recording;
     // 正在为“新增一套”录制，及其未保存的原因。
     in property <bool> adding;
-    in property <string> add-note;
+    in property <FieldNote> add-note;
     in-out property <int> style;
     in property <[FieldRow]> fields;
     in-out property <bool> show-hints;
@@ -225,11 +225,7 @@ export component SwitcherPage inherits VerticalLayout {
             font-size: 13px;
         }
     }
-    if root.add-note != "": Text {
-        text: root.add-note;
-        color: Theme.danger;
-        font-size: 12px;
-    }
+    if root.add-note.text != "": NoteView { note: root.add-note; enabled: root.enabled; align: left; }
     // 套卡片：只装当前这一套的设置；第一张标签选中时左上角不圆角，与标签相连。
     Rectangle {
         background: Theme.card;

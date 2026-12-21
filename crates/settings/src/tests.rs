@@ -1320,6 +1320,213 @@ fn set_tabs_select_on_activate() {
     assert_eq!(ui.get_switcher_current(), 1);
 }
 
+/// 录到的组合被占用：该行出现“交换”和“用到这里”，点击各回调一次；处理时两处改动只提交一次，提示随即消失。
+/// 用到新的一套时，切换器页先显示“用到这里”，处理后切到新的一套。
+#[test]
+fn taken_shortcut_can_be_swapped_or_used_here() {
+    use i_slint_backend_testing::ElementHandle;
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = zh_window();
+    let endpoint = tabtile_ipc::endpoint_for(Path::new(&format!(
+        "settings-taken-test-{}",
+        std::process::id()
+    )));
+    let listener = tabtile_ipc::listen(&endpoint).unwrap();
+    let conn = conn::start(&endpoint, |_| {}, || {}).unwrap();
+    // 对端把收到的消息读掉，不读的话套接字缓冲区写满后发送会卡住。
+    let (_tx, mut rx) = listener.accept().unwrap();
+    std::thread::spawn(move || while let Ok(Some(_)) = rx.recv::<ClientMsg>() {});
+    let mut app = App::new(&ui, conn, Lang::Zh);
+    app.on_msg(ServerMsg::Hello {
+        protocol: tabtile_ipc::PROTOCOL,
+    });
+    let mut cfg = Config {
+        display_shortcuts: vec![Some("ctrl+alt+shift+cmd+1".parse().unwrap())],
+        ..Config::default()
+    };
+    cfg.custom_sizes = vec![CustomSize {
+        name: "IM".into(),
+        shortcut: Some("ctrl+shift+cmd+1".parse().unwrap()),
+        position: tabtile_core::custom::Position::Top,
+        width: Some(0.6),
+        height: Some(0.9),
+        display: TargetDisplay::Same,
+    }];
+    let state = |ack, cfg: &Config| ServerMsg::State {
+        ack,
+        state: Box::new(tabtile_ipc::State {
+            lang: Lang::Zh,
+            config: tabtile_core::config::to_value(cfg),
+            conflicts: vec![],
+            paused: false,
+            accessibility: Some(true),
+            screen_capture: Some(true),
+            login_item: LoginState::Off,
+            version: String::new(),
+            config_path: String::new(),
+            app_names: Default::default(),
+            config_notice: None,
+            update: Default::default(),
+            displays: Vec::new(),
+            hyper: Default::default(),
+        }),
+    };
+    app.on_msg(state(None, &cfg));
+    let calls: Calls = Default::default();
+    let (swap, take) = (calls.clone(), calls.clone());
+    let conflict = ui.global::<RecordConflict>();
+    conflict.on_swap(move || swap.borrow_mut().push(0));
+    conflict.on_take(move || take.borrow_mut().push(1));
+    let count = |label: &str| ElementHandle::find_by_accessible_label(&ui, label).count();
+    let click = |label: &str| {
+        ElementHandle::find_by_accessible_label(&ui, label)
+            .next()
+            .unwrap()
+            .invoke_accessible_default_action()
+    };
+    let taken = |app: &mut App, target| {
+        app.record(target);
+        app.on_msg(ServerMsg::Recorded {
+            outcome: RecordOutcome::Conflict {
+                shortcut: "ctrl+alt+shift+cmd+1".into(),
+                reason: "原因".into(),
+            },
+        });
+        let (seq, cfg) = (app.model.seq, app.model.cfg.clone());
+        app.on_msg(state(Some(seq), &cfg));
+    };
+
+    ui.set_page(4);
+    assert_eq!((count("交换"), count("用到这里")), (0, 0));
+    taken(&mut app, BindingTarget::Custom(0));
+    assert_eq!((count("交换"), count("用到这里")), (1, 1));
+    click("交换");
+    click("用到这里");
+    assert_eq!(*calls.borrow(), [0, 1]);
+    let seq = app.model.seq;
+    app.resolve_conflict(Resolve::Swap);
+    assert_eq!(app.model.seq, seq + 1, "两处改动只提交一次");
+    let bound = |app: &App, t| binding(&app.model.cfg, t).map(|s| s.to_string());
+    assert_eq!(
+        bound(&app, BindingTarget::Custom(0)).as_deref(),
+        Some("ctrl+alt+shift+cmd+1")
+    );
+    assert_eq!(
+        bound(&app, BindingTarget::Display(0)).as_deref(),
+        Some("ctrl+shift+cmd+1")
+    );
+    assert_eq!((count("交换"), count("用到这里")), (0, 0));
+    app.resolve_conflict(Resolve::Swap);
+    assert_eq!(app.model.seq, seq + 1, "没有提示时不响应");
+
+    let current = app.model.cfg.clone();
+    app.on_msg(state(Some(seq + 1), &current));
+    ui.set_page(6);
+    taken(&mut app, BindingTarget::NewSwitcherSet);
+    assert_eq!((count("交换"), count("用到这里")), (0, 1));
+    let sets = app.model.cfg.switcher.sets.len();
+    app.resolve_conflict(Resolve::Take);
+    assert_eq!(app.model.cfg.switcher.sets.len(), sets + 1);
+    assert_eq!(bound(&app, BindingTarget::Custom(0)), None);
+    let (seq, cfg) = (app.model.seq, app.model.cfg.clone());
+    app.on_msg(state(Some(seq), &cfg));
+    assert_eq!(usize::try_from(ui.get_switcher_current()).unwrap(), sets);
+}
+
+/// 布局快捷键页内容多、需要滚动时，带提示的行要撑高到放下红字和处理按钮，不能压到下一行；其余行仍是 44px 加分隔线。
+#[test]
+fn row_grows_to_fit_its_note() {
+    use i_slint_backend_testing::ElementHandle;
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = zh_window();
+    ui.set_ready(true);
+    ui.set_page(3);
+    let rows: Vec<ShortcutRow> = (0..38)
+        .map(|i| ShortcutRow {
+            label: format!("动作 {i}").into(),
+            key: "未设置".into(),
+            note: FieldNote {
+                text: if i == 1 { "没有保存" } else { "" }.into(),
+                can_swap: false,
+                can_take: i == 1,
+            },
+            ..Default::default()
+        })
+        .collect();
+    ui.set_binding_rows(ModelRc::new(VecModel::from(rows)));
+    ui.window().set_size(slint::LogicalSize::new(920.0, 680.0));
+    ui.show().unwrap();
+    let find = |label: &str| {
+        ElementHandle::find_by_accessible_label(&ui, label)
+            .next()
+            .unwrap()
+    };
+    let take = find("用到这里");
+    let next = find("动作 2 未设置");
+    let (bottom, top) = (
+        take.absolute_position().y + take.size().height,
+        next.absolute_position().y,
+    );
+    assert!(bottom <= top, "按钮底边 {bottom} 压过下一行 {top}");
+    assert_eq!(find("动作 3 未设置").absolute_position().y - top, 45.0);
+}
+
+/// 最窄的窗口里，中英文提示不论长短（含一长串没有空格的名称）都在行内换行：“编辑”“删除”和处理按钮仍在窗口内，
+/// 行名称不被挤没，提示和按钮不压到下一行。
+#[test]
+fn long_note_wraps_within_narrow_window() {
+    use i_slint_backend_testing::ElementHandle;
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = zh_window();
+    let owners = [
+        "移到第 1 块显示器".to_owned(),
+        "a fairly long custom size name made of several words".to_owned(),
+        "W".repeat(60),
+    ];
+    for (lang, take, swap, delete) in [
+        (Lang::Zh, "用到这里", "交换", "删除"),
+        (Lang::En, "Use here", "Swap", "Delete"),
+    ] {
+        select_language(lang).unwrap();
+        for owner in &owners {
+            let text = lang.record_taken("✦1", owner);
+            let rows: Vec<ShortcutRow> = (0..2)
+                .map(|i| ShortcutRow {
+                    label: format!("Chat window {i}").into(),
+                    summary: "0.6 × 0.9".into(),
+                    key: "-".into(),
+                    note: FieldNote {
+                        text: if i == 0 { text.as_str() } else { "" }.into(),
+                        can_swap: i == 0,
+                        can_take: i == 0,
+                    },
+                    ..Default::default()
+                })
+                .collect();
+            ui.set_custom_rows(ModelRc::new(VecModel::from(rows)));
+            ui.set_ready(true);
+            ui.set_page(4);
+            ui.window().set_size(slint::LogicalSize::new(760.0, 520.0));
+            ui.show().unwrap();
+            slint::platform::update_timers_and_animations();
+            let bounds = |label: &str| {
+                let e = ElementHandle::find_by_accessible_label(&ui, label)
+                    .next()
+                    .unwrap();
+                let (at, size) = (e.absolute_position(), e.size());
+                (at.x, at.y, at.x + size.width, at.y + size.height)
+            };
+            let (note, name) = (bounds(&text), bounds("Chat window 0"));
+            assert!(bounds(delete).2 <= 760.0 - 28.0, "{text}");
+            assert!(bounds(take).2 <= bounds(delete).0, "{text}");
+            assert!(bounds(swap).2 <= bounds(take).0, "{text}");
+            assert!(name.2 - name.0 >= 80.0 && name.2 <= note.0, "{text}");
+            assert!(note.3 <= bounds(take).1, "{text}");
+            assert!(bounds(take).3 <= bounds("Chat window 1 -").1, "{text}");
+        }
+    }
+}
+
 /// 新增一套的录制进行中：标签行末尾显示录制提示，不显示“新增”。
 #[test]
 fn adding_set_shows_recording_tab() {

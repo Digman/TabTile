@@ -6,7 +6,7 @@ import { WelcomePage } from "welcome.slint";
 import { GeneralPage } from "general.slint";
 import { PermissionsPage } from "permissions.slint";
 import { AboutPage } from "about.slint";
-import { ShortcutRow } from "shortcut_field.slint";
+import { ShortcutRow, FieldNote, RecordConflict } from "shortcut_field.slint";
 import { BindingsPage, HyperRow } from "bindings.slint";
 import { HyperDialog, HyperDialogData } from "hyper_dialog.slint";
 import { CustomPage, CustomDialog, CustomFormData } from "custom.slint";
@@ -16,7 +16,7 @@ import { ExceptionsPage } from "exceptions.slint";
 import { DisplaysPage, DisplayBox, DisplayRow } from "displays.slint";
 import { TransferPage, ImportDialog } from "transfer.slint";
 
-export { ShortcutRow, CustomFormData, FieldRow, AppRow, SetTabData, HyperRow, HyperDialogData }
+export { ShortcutRow, CustomFormData, FieldRow, AppRow, SetTabData, HyperRow, HyperDialogData, FieldNote, RecordConflict }
 
 // 退出确认（窗口内的浮层）：点侧栏“退出 TabTile”后先问一次，避免误点。回车确认、Esc 取消。
 component QuitDialog inherits Rectangle {
@@ -193,10 +193,10 @@ export component AppWindow inherits Window {
     in property <bool> capture-granted;
     in-out property <int> switcher-current;
     in property <string> switcher-key;
-    in property <string> switcher-note;
+    in property <FieldNote> switcher-note;
     in property <bool> switcher-recording;
     in property <bool> switcher-adding;
-    in property <string> switcher-add-note;
+    in property <FieldNote> switcher-add-note;
     in-out property <int> switcher-style;
     in property <[FieldRow]> switcher-fields;
     in-out property <bool> switcher-hints;

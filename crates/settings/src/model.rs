@@ -5,7 +5,9 @@
 
 use std::path::Path;
 use tabtile_core::action::{Action, Category, Command};
-use tabtile_core::binding::{BindingTarget, binding, target_name};
+use tabtile_core::binding::{
+    BindingTarget, binding, binding_owner, set_binding_localized, target_name,
+};
 
 use tabtile_core::config::{Config, LoadSource, parse, to_value};
 use tabtile_core::custom::{CustomSize, Position, TargetDisplay};
@@ -65,7 +67,34 @@ pub struct Model {
     /// 正在录制的目标（该录制框显示录制中文案）。
     pub recording: Option<BindingTarget>,
     /// 最近一次录制没有保存的原因及其目标，显示在该录制框下方，直到下一次修改或请求。
-    pub record_note: Option<(BindingTarget, String)>,
+    pub record_note: Option<RecordNote>,
+}
+
+/// 一次没有保存的录制。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecordNote {
+    pub target: BindingTarget,
+    /// 常驻进程给出的原因。
+    pub reason: String,
+    /// 因冲突没有保存的组合；其他原因（如缺修饰键）为 `None`。
+    pub shortcut: Option<Shortcut>,
+}
+
+/// 录制框下方显示的提示：文字，以及录到的组合被占用时可用的处理。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Note {
+    pub text: String,
+    pub can_swap: bool,
+    pub can_take: bool,
+}
+
+/// 录到的组合已被别的快捷键占用时的处理。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Resolve {
+    /// 两个快捷键互换。
+    Swap,
+    /// 用到这里，并清除原来占用它的那个快捷键。
+    Take,
 }
 
 impl Model {
@@ -134,6 +163,10 @@ impl Model {
         let Some(target) = self.recording.take() else {
             return;
         };
+        let shortcut = match outcome {
+            RecordOutcome::Conflict { shortcut, .. } => shortcut.parse().ok(),
+            _ => None,
+        };
         if let RecordOutcome::Conflict { reason, .. } | RecordOutcome::Rejected { reason, .. } =
             outcome
         {
@@ -144,7 +177,13 @@ impl Model {
                 {
                     self.notice = Some(reason.clone());
                 }
-                _ => self.record_note = Some((target, reason.clone())),
+                _ => {
+                    self.record_note = Some(RecordNote {
+                        target,
+                        reason: reason.clone(),
+                        shortcut,
+                    })
+                }
             }
         }
     }
@@ -154,6 +193,37 @@ impl Model {
         self.notice = Some(message);
     }
 
+    /// `target` 的录制框下方的提示：最近一次录制未保存的原因优先，其次是未生效原因 `conflict`。
+    /// 录到的组合被本程序的其他快捷键占用时，写明组合与占用者，并给出可用的处理。
+    pub fn note(&self, target: BindingTarget, conflict: String, mac: bool) -> Note {
+        let plain = |text: String| Note {
+            text,
+            ..Note::default()
+        };
+        let Some(n) = self.record_note.as_ref().filter(|n| n.target == target) else {
+            return plain(conflict);
+        };
+        let taken = n
+            .shortcut
+            .and_then(|sc| Some((sc, binding_owner(&self.cfg, sc, target)?)));
+        let Some((sc, owner)) = taken else {
+            return plain(n.reason.clone());
+        };
+        let hyper = self.cfg.hyper.key.is_some();
+        let by_set = matches!(owner, BindingTarget::SwitcherSet(_));
+        Note {
+            text: self.lang.record_taken(
+                &sc.label_as(mac, hyper),
+                &target_name(&self.cfg, owner, self.lang),
+            ),
+            // 切换器用不了 Hyper Key 按出的组合，不换给它。
+            can_swap: binding(&self.cfg, target)
+                .is_some_and(|old| !(by_set && hyper && old.is_hyper())),
+            // 切换器每套必须有组合键，不能清除。
+            can_take: !by_set,
+        }
+    }
+
     /// 可以显示的未生效原因：本地副本与常驻进程的配置一致时才显示，否则下标可能对不上。
     pub fn conflicts(&self) -> &[ConflictInfo] {
         match &self.state {
@@ -161,6 +231,24 @@ impl Model {
             _ => &[],
         }
     }
+}
+
+/// 处理录到的 `sc` 被占用：按 `how` 与占用者互换，或清除占用者，再把 `sc` 设给 `target`。
+/// 占用者已不存在时只设 `target`。
+pub fn resolve_conflict(
+    cfg: &mut Config,
+    target: BindingTarget,
+    sc: Shortcut,
+    how: Resolve,
+) -> Result<(), Label> {
+    if let Some(owner) = binding_owner(cfg, sc, target) {
+        let left = match how {
+            Resolve::Swap => binding(cfg, target),
+            Resolve::Take => None,
+        };
+        set_binding_localized(cfg, owner, left)?;
+    }
+    set_binding_localized(cfg, target, Some(sc)).map(|_| ())
 }
 
 /// 只在提交时生效的输入框（间隙、显示延迟）的回写：配置里的值变了才回写，
@@ -1402,7 +1490,11 @@ mod tests {
         assert_eq!(m.notice, None);
         assert_eq!(
             m.record_note,
-            Some((BindingTarget::Display(0), "与「贴上」重复".into()))
+            Some(RecordNote {
+                target: BindingTarget::Display(0),
+                reason: "与「贴上」重复".into(),
+                shortcut: Some("ctrl+alt+2".parse().unwrap()),
+            })
         );
     }
 
@@ -1659,9 +1751,9 @@ mod tests {
             reason: "与「左半」重复".into(),
         });
         assert_eq!(m.recording, None);
-        assert_eq!(m.record_note, Some((target, "与「左半」重复".to_owned())));
+        assert_eq!(m.record_note.as_ref().map(|n| n.target), Some(target));
         m.on_state(Some(1), state(&Config::default(), false));
-        assert_eq!(m.record_note, Some((target, "与「左半」重复".to_owned())));
+        assert_eq!(m.record_note.as_ref().map(|n| n.target), Some(target));
         m.edit(&sent, |c| {
             c.menu_icon = false;
             Ok(())
@@ -1673,6 +1765,120 @@ mod tests {
             shortcut: "ctrl+alt+u".into(),
         });
         assert_eq!(m.record_note, None);
+    }
+
+    // ---- 录到的组合被占用 ----
+
+    /// 第 1 块显示器用 ✦1、自定义尺寸用 ⌃⇧⌘1，切换器第 1 套用 ⌥Tab；Hyper Key 已开启。
+    fn taken_cfg() -> Config {
+        let mut cfg = Config::default();
+        cfg.hyper.key = Some(HyperKey::RightAlt);
+        cfg.display_shortcuts = vec![Some(HYPER_1.parse().unwrap())];
+        cfg.custom_sizes = vec![CustomSize {
+            name: "IM".into(),
+            shortcut: Some("ctrl+shift+cmd+1".parse().unwrap()),
+            position: Position::Top,
+            width: Some(0.6),
+            height: Some(0.9),
+            display: TargetDisplay::Same,
+        }];
+        cfg.switcher.sets[0].shortcut = "alt+tab".parse().unwrap();
+        cfg
+    }
+
+    const HYPER_1: &str = "ctrl+alt+shift+cmd+1";
+
+    /// 为 `target` 录到 `sc`、常驻进程报冲突之后，录制框下方的提示。
+    fn taken_note(cfg: &Config, target: BindingTarget, sc: &str) -> Note {
+        let mut m = ready();
+        m.cfg = cfg.clone();
+        m.record(&Sent::default(), target);
+        m.on_recorded(&RecordOutcome::Conflict {
+            shortcut: sc.into(),
+            reason: "原因".into(),
+        });
+        m.note(target, "未生效".into(), true)
+    }
+
+    /// 占用者是布局快捷键时可以交换或用到这里；这里原本没有快捷键时没有可换的，只能用到这里。
+    #[test]
+    fn taken_by_layout_offers_swap_and_take() {
+        let mut cfg = taken_cfg();
+        let both = Note {
+            text: "✦1 已用于「移到第 1 块显示器」，没有保存".into(),
+            can_swap: true,
+            can_take: true,
+        };
+        let take = Note {
+            can_swap: false,
+            ..both.clone()
+        };
+        assert_eq!(taken_note(&cfg, BindingTarget::Custom(0), HYPER_1), both);
+        assert_eq!(
+            taken_note(&cfg, BindingTarget::NewSwitcherSet, HYPER_1),
+            take
+        );
+        cfg.custom_sizes[0].shortcut = None;
+        assert_eq!(taken_note(&cfg, BindingTarget::Custom(0), HYPER_1), take);
+    }
+
+    /// 切换器每套必须有组合键，占用者是切换器时只能交换；换过去的是 ✦ 组合时切换器用不了，也不能交换。
+    #[test]
+    fn taken_by_switcher_offers_only_swap() {
+        let cfg = taken_cfg();
+        let offers = |t| {
+            let n = taken_note(&cfg, t, "alt+tab");
+            (n.can_swap, n.can_take)
+        };
+        assert_eq!(offers(BindingTarget::Custom(0)), (true, false));
+        assert_eq!(offers(BindingTarget::Display(0)), (false, false));
+        assert_eq!(offers(BindingTarget::NewSwitcherSet), (false, false));
+    }
+
+    /// 被系统或其他程序占用（本程序里没有占用者）时照原因显示，没有可用的处理；其他录制框仍显示自己的未生效原因。
+    #[test]
+    fn taken_by_others_offers_nothing() {
+        let cfg = taken_cfg();
+        let plain = |text: &str| Note {
+            text: text.into(),
+            ..Note::default()
+        };
+        assert_eq!(
+            taken_note(&cfg, BindingTarget::Custom(0), "ctrl+alt+shift+cmd+9"),
+            plain("原因")
+        );
+        let mut m = ready();
+        m.cfg = cfg;
+        assert_eq!(
+            m.note(BindingTarget::Custom(0), "未生效".into(), true),
+            plain("未生效")
+        );
+    }
+
+    /// 交换：两个快捷键互换；用到这里：占用者变为未设置，其余快捷键不动。
+    #[test]
+    fn resolve_swaps_or_takes() {
+        let sc = |s: &str| Some(s.parse::<Shortcut>().unwrap());
+        let (custom, display) = (BindingTarget::Custom(0), BindingTarget::Display(0));
+        let run = |target, key: &str, how| {
+            let mut cfg = taken_cfg();
+            resolve_conflict(&mut cfg, target, key.parse().unwrap(), how).unwrap();
+            cfg
+        };
+        let cfg = run(custom, HYPER_1, Resolve::Swap);
+        assert_eq!(binding(&cfg, custom), sc(HYPER_1));
+        assert_eq!(binding(&cfg, display), sc("ctrl+shift+cmd+1"));
+        let cfg = run(custom, HYPER_1, Resolve::Take);
+        assert_eq!(binding(&cfg, custom), sc(HYPER_1));
+        assert_eq!(binding(&cfg, display), None);
+        let set = BindingTarget::SwitcherSet(0);
+        let cfg = run(custom, "alt+tab", Resolve::Swap);
+        assert_eq!(binding(&cfg, custom), sc("alt+tab"));
+        assert_eq!(binding(&cfg, set), sc("ctrl+shift+cmd+1"));
+        let cfg = run(BindingTarget::NewSwitcherSet, HYPER_1, Resolve::Take);
+        assert_eq!(cfg.switcher.sets.last().map(|s| s.shortcut), sc(HYPER_1));
+        assert_eq!(cfg.switcher.sets.len(), taken_cfg().switcher.sets.len() + 1);
+        assert_eq!(binding(&cfg, display), None);
     }
 
     // ---- 切换器、例外应用、导入导出 ----

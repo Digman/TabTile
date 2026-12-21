@@ -42,6 +42,7 @@ use model::{
     hyper_choices, hyper_desc, hyper_status_reason, hyper_status_text, kept_notice,
     set_hyper_relay, set_hyper_tap,
 };
+use model::{RecordNote, Resolve, resolve_conflict};
 use model::{
     add_hover_ignored, adjacent_rows, delete_hover_ignored, display_boxes, display_rows, drag_hint,
     hover_delay_index, hover_key_index, set_drag_enabled, set_hover_delay, set_hover_pause_key,
@@ -255,6 +256,23 @@ impl App {
         }
         if let Some(ui) = self.ui.upgrade() {
             self.refresh(&ui);
+        }
+    }
+
+    /// 点了录制框下方的“交换”或“用到这里”：两处改动一次提交；用到新的一套时，随后切到这一套。
+    fn resolve_conflict(&mut self, how: Resolve) {
+        let Some(RecordNote {
+            target,
+            shortcut: Some(sc),
+            ..
+        }) = self.model.record_note
+        else {
+            return;
+        };
+        let seq = self.model.seq;
+        self.edit(move |c| resolve_conflict(c, target, sc, how));
+        if target == BindingTarget::NewSwitcherSet && self.model.seq != seq {
+            self.select_new_set = true;
         }
     }
 
@@ -837,8 +855,8 @@ impl App {
             .find(|c| c.target == target)
             .map(|c| c.reason.clone())
             .unwrap_or_default();
-        ui.set_switcher_note(note_for(m, target, conflict).into());
-        ui.set_switcher_add_note(note_for(m, BindingTarget::NewSwitcherSet, String::new()).into());
+        ui.set_switcher_note(field_note(m, target, conflict));
+        ui.set_switcher_add_note(field_note(m, BindingTarget::NewSwitcherSet, String::new()));
         ui.set_switcher_recording(m.recording == Some(target));
         ui.set_switcher_adding(m.recording == Some(BindingTarget::NewSwitcherSet));
         if let Some(set) = sets.get(cur) {
@@ -888,11 +906,13 @@ impl App {
     }
 }
 
-/// 录制框下方的文字：该目标最近一次录制未保存的原因优先，其次是未生效原因。
-fn note_for(m: &Model, target: BindingTarget, conflict: String) -> String {
-    match &m.record_note {
-        Some((t, reason)) if *t == target => reason.clone(),
-        _ => conflict,
+/// 录制框下方的提示转成界面数据，见 `Model::note`。
+fn field_note(m: &Model, target: BindingTarget, conflict: String) -> FieldNote {
+    let n = m.note(target, conflict, !cfg!(windows));
+    FieldNote {
+        text: n.text.into(),
+        can_swap: n.can_swap,
+        can_take: n.can_take,
     }
 }
 
@@ -945,7 +965,7 @@ fn display_row(m: &Model, r: &BindingRow, connected: bool) -> DisplayRow {
         key: r.key.clone().into(),
         keys: keycaps_model(&r.keys),
         bound: binding(&m.cfg, r.target).is_some(),
-        note: note_for(m, r.target, r.conflict.clone()).into(),
+        note: field_note(m, r.target, r.conflict.clone()),
         recording: m.recording == Some(r.target),
         connected,
     }
@@ -976,29 +996,26 @@ fn ui_rows(
     let v: Vec<ShortcutRow> = rows
         .iter()
         .enumerate()
-        .map(|(i, r)| {
-            let note = note_for(m, r.target, r.conflict.clone());
-            ShortcutRow {
-                category: r.category.clone().into(),
-                category_index: categories
-                    .iter()
-                    .position(|c| *c == r.category)
-                    .and_then(|k| i32::try_from(k).ok())
-                    .unwrap_or(0),
-                header: i == 0 || rows[i - 1].category != r.category,
-                last: rows.get(i + 1).is_none_or(|n| n.category != r.category),
-                label: r.label.clone().into(),
-                summary: summary(i).into(),
-                key: r.key.clone().into(),
-                keys: keycaps_model(&r.keys),
-                bound: binding(&m.cfg, r.target).is_some(),
-                note: note.into(),
-                recording: m.recording == Some(r.target),
-                icon: match r.target {
-                    BindingTarget::Action(a) => layout_icons::layout_icon(a),
-                    _ => slint::Image::default(),
-                },
-            }
+        .map(|(i, r)| ShortcutRow {
+            category: r.category.clone().into(),
+            category_index: categories
+                .iter()
+                .position(|c| *c == r.category)
+                .and_then(|k| i32::try_from(k).ok())
+                .unwrap_or(0),
+            header: i == 0 || rows[i - 1].category != r.category,
+            last: rows.get(i + 1).is_none_or(|n| n.category != r.category),
+            label: r.label.clone().into(),
+            summary: summary(i).into(),
+            key: r.key.clone().into(),
+            keys: keycaps_model(&r.keys),
+            bound: binding(&m.cfg, r.target).is_some(),
+            note: field_note(m, r.target, r.conflict.clone()),
+            recording: m.recording == Some(r.target),
+            icon: match r.target {
+                BindingTarget::Action(a) => layout_icons::layout_icon(a),
+                _ => slint::Image::default(),
+            },
         })
         .collect();
     ModelRc::new(VecModel::from(v))
@@ -1434,6 +1451,9 @@ fn main() -> Result<(), slint::PlatformError> {
             }
         })
     });
+    let conflict = ui.global::<RecordConflict>();
+    conflict.on_swap(|| with_app(|a| a.resolve_conflict(Resolve::Swap)));
+    conflict.on_take(|| with_app(|a| a.resolve_conflict(Resolve::Take)));
     ui.on_binding_record(|i| {
         with_app(|a| {
             if let Some(t) = a.shown_binding(i) {

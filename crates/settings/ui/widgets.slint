@@ -158,11 +158,9 @@ export component SettingRow inherits VerticalLayout {
     in property <bool> first;
     if !root.first: Divider { }
     HorizontalLayout {
-        padding-top: 10px;
-        padding-bottom: 10px;
+        padding-top: 8px;
+        padding-bottom: 8px;
         spacing: 16px;
-        // 窄窗口下说明会换行，行高须包含说明和上下内边距。
-        min-height: max(44px, description.preferred-height + 20px);
         if root.icon.width > 0: VerticalLayout {
             alignment: center;
             Image {
@@ -171,20 +169,27 @@ export component SettingRow inherits VerticalLayout {
                 height: 20px;
             }
         }
-        description := VerticalLayout {
+        // 行高至少 44px（含上下内边距），窄窗口下说明换行时放得下说明。最小高度写在这一列而不是整行上：
+        // 写在整行上会盖住右侧控件自己的最小高度，页面需要滚动时，带红字提示的录制框会被压扁、压到下一行。
+        VerticalLayout {
             horizontal-stretch: 1;
-            alignment: center;
-            spacing: 2px;
-            // 标签很长（如用户起的自定义尺寸名称）时换行显示完整，不撑宽整行。overflow 用 elide：
-            // 按单词换行时 Slint 会把最长的单词当作最小宽度，一长串没有空格的字母会撑宽整行；
-            // 设为 elide 后不再有这个下限，超长的单词在任意位置断行。
-            Text { text: root.label; font-size: 14px; wrap: word-wrap; overflow: elide; }
-            if root.note != "": Text {
-                text: root.note;
-                font-size: 12px;
-                font-family: root.note-font;
-                color: root.note-color;
-                wrap: word-wrap;
+            min-height: max(28px, description.preferred-height + 4px);
+            // 右侧控件较宽时，标签至少留这么宽（标签本身更短时按实际宽度）。
+            min-width: min(100px, description.preferred-width);
+            description := VerticalLayout {
+                alignment: center;
+                spacing: 2px;
+                // 标签很长（如用户起的自定义尺寸名称）时换行显示完整，不撑宽整行。overflow 用 elide：
+                // 按单词换行时 Slint 会把最长的单词当作最小宽度，一长串没有空格的字母会撑宽整行；
+                // 设为 elide 后不再有这个下限，超长的单词在任意位置断行。
+                Text { text: root.label; font-size: 14px; wrap: word-wrap; overflow: elide; }
+                if root.note != "": Text {
+                    text: root.note;
+                    font-size: 12px;
+                    font-family: root.note-font;
+                    color: root.note-color;
+                    wrap: word-wrap;
+                }
             }
         }
         @children

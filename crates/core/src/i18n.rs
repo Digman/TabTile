@@ -362,6 +362,7 @@ messages! {
     ago_minutes(n: u64) => "{n} 分钟前", "{n}m ago";
     ago_hours(n: u64) => "{n} 小时前", "{n}h ago";
     ago_days(n: u64) => "{n} 天前", "{n}d ago";
+    record_taken(key: &str, owner: &str) => "{key} 已用于「{owner}」，没有保存", "{key} is already used by “{owner}”, so it wasn't saved";
     duplicate(owner: &str) => "与「{owner}」重复", "Conflicts with “{owner}”";
     conflicts_count(count: usize) => "未生效的快捷键（{count}）", "Inactive Shortcuts ({count})";
     conflict_item(name: &str, key: &str, reason: &str) => "{name}：{key} — {reason}", "{name}: {key} — {reason}";
