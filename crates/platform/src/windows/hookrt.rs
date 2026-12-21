@@ -918,7 +918,9 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
         hover_step(Hover::abandon);
     }
     let rec = RECORD.load(Ordering::SeqCst);
-    match hyper::filter(ev, kb.flags.0 & LLKHF_EXTENDED.0 != 0, rec != 0) {
+    // SAFETY: 只读按键状态。回调时系统还没记下这次按键，读到的是此前的状态。
+    let was_down = unsafe { GetAsyncKeyState(i32::from(ev.vk)) } < 0;
+    match hyper::filter(ev, kb.flags.0 & LLKHF_EXTENDED.0 != 0, rec != 0, was_down) {
         Filtered::Continue => {}
         Filtered::Handled => return LRESULT(1),
         Filtered::Recorded(key) => {

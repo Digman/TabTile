@@ -264,7 +264,7 @@ pub(crate) fn desktop_switched() {
 
 /// 主线程：前台换成了进程 `pid` 的窗口。本程序没以管理员身份运行时，管理员窗口在前台期间钩子收不到任何按键，
 /// 这期间松开 Hyper 键会被漏掉：按住时换成这样的窗口就记下，换回普通窗口时结束按住并放开补按的修饰键
-/// （若其实还按着，键的自动重复会重新按住）。
+/// （若其实还按着，这次按住剩下的自动重复与松开都放行，见 `filter`）。
 pub(crate) fn foreground_changed(pid: u32) {
     if !lock().as_ref().is_some_and(|h| h.state.held() || h.blind) {
         return;
@@ -289,8 +289,8 @@ pub(crate) fn health() -> HyperStatus {
 }
 
 /// 钩子线程：在录制与切换器判定之前处理一次按键（带 `HYPER_MARK` 的注入事件不会进来）。
-/// `extended` 为扩展键标志，`recording` 为录制进行中。
-pub(crate) fn filter(ev: KeyEvent, extended: bool, recording: bool) -> Filtered {
+/// `extended` 为扩展键标志，`recording` 为录制进行中，`was_down` 为这次按键之前系统是否已记着该键按下。
+pub(crate) fn filter(ev: KeyEvent, extended: bool, recording: bool, was_down: bool) -> Filtered {
     let out = {
         let mut guard = lock();
         let Some(h) = guard.as_mut() else {
@@ -298,7 +298,8 @@ pub(crate) fn filter(ev: KeyEvent, extended: bool, recording: bool) -> Filtered 
         };
         let input = if is_hyper(h.key, ev.vk, ev.scan) {
             if ev.down && !h.state.held() && !h.yielding {
-                h.yielding = hookrt::front_rule().is_some_and(|(_, rule)| yields(rule));
+                // 系统已记着它按下，说明这是钩子没收到按下的那次按住的自动重复：吞掉的话松开后会一直卡住。
+                h.yielding = was_down || hookrt::front_rule().is_some_and(|(_, rule)| yields(rule));
             }
             if h.yielding {
                 h.yielding = ev.down;
@@ -403,18 +404,26 @@ mod tests {
         assert!(!is_hyper(HyperKey::LeftCtrl, 0xA3, 0x1D));
     }
 
-    /// 没经过钩子的按下（管理员窗口在前台时按下、切到普通窗口再松开），抬起要放行：吞掉的话系统会一直当它按着。
+    /// 没经过钩子的按下（管理员窗口在前台时按下、按住期间切到普通窗口），之后的自动重复与抬起都放行：
+    /// 吞掉的话系统会一直当它按着。松开后再按照常当作 Hyper。
     #[test]
-    fn release_of_unseen_press_passes() {
+    fn press_missed_by_hook_passes_until_release() {
         *lock() = Some(hyper(HyperKey::LeftAlt));
-        let up = KeyEvent {
-            vk: 0xA4,
-            scan: 0x38,
-            down: false,
-            time: 0,
-            now_ms: 0,
+        let step = |down, was_down| {
+            let ev = KeyEvent {
+                vk: 0xA4,
+                scan: 0x38,
+                down,
+                time: 0,
+                now_ms: 0,
+            };
+            matches!(filter(ev, false, false, was_down), Filtered::Continue)
         };
-        assert!(matches!(filter(up, false, false), Filtered::Continue));
+        assert!(step(false, true), "直接松开");
+        assert!(step(true, true), "自动重复");
+        assert!(step(true, true), "再次自动重复");
+        assert!(step(false, true), "自动重复之后松开");
+        assert!(!step(true, false), "重新按下当作 Hyper");
         *lock() = None;
     }
 
