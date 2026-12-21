@@ -26,7 +26,7 @@ pub enum Tables {
         /// 自己的条目是否在生效：有键盘持表时看每个持表的键盘，键盘都没持表（全局写入只落在内核服务上）时看并集。
         applied: bool,
     },
-    /// 有软件给某个键盘单独设置了映射：整表写入会把它复制到所有键盘，所以不写（用户 2026-12-20 决定）。
+    /// 有软件给某个键盘单独设置了映射：整表写入会把它复制到所有键盘，所以不写。
     PerKeyboard,
 }
 
@@ -273,7 +273,7 @@ mod tests {
         assert_eq!(parse(&all, &keyboards, OURS), shared(&[OTHER], false));
     }
 
-    /// 本机实测：两个键盘服务的表相同、非键盘服务为空表，不算按键盘单独设置。
+    /// 各键盘服务的表相同、只有非键盘服务为空表时，不算按键盘单独设置。
     #[test]
     fn keyboards_agreeing_is_shared() {
         let all = out(&[

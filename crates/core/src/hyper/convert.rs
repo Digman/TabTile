@@ -6,7 +6,7 @@ use crate::config::Config;
 use crate::shortcut::{Mods, Shortcut};
 use std::cmp::Reverse;
 
-/// 一键转换的计划：要改的快捷键，以及因目标组合已被占用而保留原样的目标；两者都按候选顺序
+/// 一键转换的改动清单：要改的快捷键，以及因目标组合已被占用而保留原样的目标；两者都按候选顺序
 /// （`command_shortcuts` 的顺序：布局动作、自定义尺寸、显示器）列出。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConvertPlan {
@@ -14,7 +14,7 @@ pub struct ConvertPlan {
     pub kept: Vec<BindingTarget>,
 }
 
-/// 计算把布局动作、自定义尺寸、移到指定显示器的快捷键换成“四修饰键 + 原主键”的计划（不改配置）。
+/// 计算把布局动作、自定义尺寸、移到指定显示器的快捷键换成“四修饰键 + 原主键”时的改动清单（不改配置）。
 ///
 /// 未绑定的和已经是四修饰键的跳过；其余按修饰键组合分组，个数多的组先换（个数相同按组内第一项出现的先后），
 /// 目标组合已被配置里任何快捷键（含切换器组合、此前已换好的）占用时保留原样。
@@ -71,7 +71,7 @@ pub fn plan_convert(cfg: &Config) -> ConvertPlan {
     plan
 }
 
-/// 按计划改写快捷键，并把计划中的改动记为转换记录（供关闭 Hyper Key 时换回）。
+/// 按改动清单改写快捷键，并把这些改动记为转换记录（供关闭 Hyper Key 时换回）。
 pub fn apply_convert(cfg: &mut Config, plan: &ConvertPlan) {
     for c in &plan.changes {
         // 目标取自同一份配置，写入不会失败；万一目标已不存在则跳过。

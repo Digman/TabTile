@@ -108,7 +108,7 @@ pub enum HyperRelay {
     F17,
     F18,
     F19,
-    /// macOS 能识别的最高功能键，很少有工具占用（用户 2026-12-20 选定为默认）。
+    /// macOS 能识别的最高功能键，很少有工具占用，所以作默认。
     #[default]
     F20,
 }
@@ -206,7 +206,7 @@ pub fn yields(rule: Option<NoIntercept>) -> bool {
 mod tests {
     use super::*;
 
-    /// 大写锁定与左右两侧的修饰键都能当 Hyper Key，平时少用的排在前面（用户 2026-12-21 要求补上左侧修饰键与右 Shift）；
+    /// 大写锁定与左右两侧的修饰键都能当 Hyper Key，平时少用的排在前面；
     /// Windows 不提供右 Alt（很多键盘布局里是 AltGr）和右 Win（多数键盘没有）。
     #[test]
     fn key_names_parse_and_choices_per_platform() {
@@ -248,7 +248,7 @@ mod tests {
         );
     }
 
-    /// 中转键可选 F17–F20，配置文字为小写、显示为大写，默认 F20（用户 2026-12-20 选定），不认识的文字解析失败。
+    /// 中转键可选 F17–F20，配置文字为小写、显示为大写，默认 F20，不认识的文字解析失败。
     #[test]
     fn relay_names_parse_and_default() {
         assert_eq!(
@@ -264,7 +264,7 @@ mod tests {
         assert_eq!(HyperSettings::default().relay, HyperRelay::F20);
     }
 
-    /// 前台应用匹配到“前台时”或“全屏时”规则就让出，“从不”与无匹配不让出（用户 2026-12-19 决定不看是否全屏）。
+    /// 前台应用匹配到“前台时”或“全屏时”规则就让出，“从不”与无匹配不让出；不看窗口是否真的全屏。
     #[test]
     fn yields_for_frontmost_and_fullscreen_rules() {
         assert!(yields(Some(NoIntercept::Frontmost)));
