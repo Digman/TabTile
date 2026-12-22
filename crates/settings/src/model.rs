@@ -1317,17 +1317,17 @@ pub fn export_allowed(dest: &Path, config_path: &Path) -> Result<(), Label> {
     }
 }
 
-pub fn function_label(output: tabtile_core::function_keys::Output) -> String {
+/// 编辑区和已保存规则共用键帽。F13–F20 仅可作输出，不属于布局快捷键的键集。
+pub fn function_keycaps(output: tabtile_core::function_keys::Output) -> Vec<String> {
     use tabtile_core::function_keys::Output;
     match output {
-        Output::Shortcut(sc) => sc.label(true),
-        Output::Extended(m, n) => format!(
-            "{}{}{}{}F{n}",
-            if m.ctrl { "⌃" } else { "" },
-            if m.alt { "⌥" } else { "" },
-            if m.shift { "⇧" } else { "" },
-            if m.cmd { "⌘" } else { "" }
-        ),
+        Output::Shortcut(sc) => sc.keycaps(true),
+        Output::Extended(m, n) => [(m.ctrl, "⌃"), (m.alt, "⌥"), (m.shift, "⇧"), (m.cmd, "⌘")]
+            .into_iter()
+            .filter(|(held, _)| *held)
+            .map(|(_, key)| key.to_owned())
+            .chain(std::iter::once(format!("F{n}")))
+            .collect(),
     }
 }
 

@@ -1285,18 +1285,23 @@ msgstr "App Function Keys"
 
 #: ui/function_keys.slint
 msgctxt "FunctionKeysPage"
-msgid "取消录入"
-msgstr "Cancel"
+msgid "触发键"
+msgstr "Input"
 
 #: ui/function_keys.slint
 msgctxt "FunctionKeysPage"
-msgid "录入触发键"
-msgstr "Record input"
+msgid "目标键"
+msgstr "Output"
 
 #: ui/function_keys.slint
 msgctxt "FunctionKeysPage"
-msgid "录入目标键"
-msgstr "Record output"
+msgid "手动设置"
+msgstr "Manual setup"
+
+#: ui/function_keys.slint
+msgctxt "FunctionKeysPage"
+msgid "快捷键无效"
+msgstr "Invalid shortcut"
 
 #: ui/function_keys.slint
 msgctxt "FunctionKeysPage"
@@ -1310,25 +1315,10 @@ msgstr "Custom"
 
 #: ui/function_keys.slint
 msgctxt "FunctionKeysPage"
-msgid "请按下快捷键…"
-msgstr "Press a shortcut…"
-
-#: ui/function_keys.slint
-msgctxt "FunctionKeysPage"
 msgid "重置表单"
 msgstr "Reset form"
 
 #: ui/function_keys.slint
 msgctxt "FunctionKeysPage"
-msgid "请按 F1–F12，可带修饰键。Esc 取消。"
-msgstr "Press F1–F12 with optional modifiers. Esc cancels."
-
-#: ui/function_keys.slint
-msgctxt "FunctionKeysPage"
-msgid "请按目标组合键，Esc 取消。"
-msgstr "Press the output shortcut. Esc cancels."
-
-#: ui/function_keys.slint
-msgctxt "FunctionKeysPage"
-msgid "录入后请保存。没有实体键时，可从列表选择 F13–F20。"
-msgstr "Save after recording. Select F13–F20 from the list if needed."
+msgid "未设置"
+msgstr "Unassigned"

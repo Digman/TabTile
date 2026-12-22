@@ -213,6 +213,7 @@ export component AppWindow inherits Window {
     // 录制中 1 为触发键、2 为输出组合。失焦或离开本页后丢弃迟到的结果。
     in-out property <int> function-recording;
     callback record-function(int);
+    pure callback function-shortcut(string) -> ShortcutRow;
     in-out property <int> function-key-index;
     in-out property <bool> function-shift;
     in-out property <bool> function-ctrl;
@@ -224,6 +225,13 @@ export component AppWindow inherits Window {
     in-out property <bool> function-extra-cmd;
     in-out property <int> function-output-kind;
     in-out property <string> function-output-text;
+    // 录入成功、载入和清除都替换整个目标。取消录入时保留手动选择的修饰键。
+    public function fill-function-output(value: string) {
+        root.function-output-kind = value == "" ? 0 : 1;
+        root.function-output-text = value;
+        root.function-extra-shift = false; root.function-extra-ctrl = false;
+        root.function-extra-alt = false; root.function-extra-cmd = false;
+    }
     callback save-function(string, string, string);
     callback remove-function(int);
     in property <[AppRow]> exception-rows;
@@ -598,6 +606,8 @@ export component AppWindow inherits Window {
                             name <=> root.function-name;
                             recording: root.function-recording;
                             record(kind) => { root.record-function(kind); }
+                            shortcut(value) => { root.function-shortcut(value) }
+                            set-output(value) => { root.fill-function-output(value); }
                             key-index <=> root.function-key-index;
                             shift <=> root.function-shift;
                             ctrl <=> root.function-ctrl;

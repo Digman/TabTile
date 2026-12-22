@@ -73,15 +73,15 @@ Known limitations:
 
 ## App Function Keys on macOS
 
-Open **Settings → App Function Keys** and choose a running app or application file. Click **Record input** and press F1–F12 with optional modifiers, or use the list and checkboxes.
+Open **Settings → App Function Keys** and choose a running app or application file. Click the **Input** field and press F1–F12 with optional modifiers. During recording, supported keyboards temporarily send standard function keys.
 
-- **Standard F key** sends that key with its modifiers to the frontmost app without Fn.
-- Click **Record output** to show the highlighted **Custom** field immediately. Press a shortcut, or cancel to restore the previous output. To type a shortcut manually, select **Custom** and join modifiers (`ctrl`, `alt`, `shift`, `cmd`) and a physical key name with `+`.
-- For keyboards without physical F13–F20 keys, choose one from the output list and check any required modifiers.
+- **Standard F key** sends the original combination to the frontmost app without Fn. To send a different shortcut, click the **Output** field and press the combination.
+- Expand **Manual setup** to choose the input key and modifiers. For keyboards without physical F13–F20 keys, choose one from the output list and check any required modifiers. To type a shortcut, select **Custom** and join modifiers (`ctrl`, `alt`, `shift`, `cmd`) and a physical key name with `+`. If the field shows **Invalid shortcut**, correct or clear the output before saving.
+- Press Esc, leave the page, switch apps or wait about 15 seconds to cancel recording and keep the previous value. To clear a combination, hover over the field and click the clear button, or focus the field and press Delete or Backspace. Clearing the input disables saving until you set another key. Clearing the output restores **Standard F key**.
 
-Recording fills in the form. Click **Save rule** to apply it. While recording, supported keyboards temporarily send standard function keys. Press Esc, click Cancel, leave the page, switch apps or wait about 15 seconds to cancel. **Load** edits an existing rule. Saving the same input for the same app updates its output. A different input adds a rule. There are no rules by default. Other keys keep their usual controls. Switching apps applies the new app’s rules or restores the original controls.
+Recording fills in the form. Click **Save rule** to apply it. **Load** edits an existing rule. Saving the same input for the same app updates its output. A different input adds a rule. There are no rules by default. Other keys keep their usual controls. Switching apps applies the new app’s rules or restores the original controls.
 
-**Reset form** clears the editor and returns to F1 and **Standard F key**. Saved rules stay in place. See the [configuration and IPC reference](docs/FUNCTION_KEYS.md) for the message format.
+**Reset form** clears the selected app and input, restores **Standard F key** as the output and leaves saved rules intact. See the [configuration and IPC reference](docs/FUNCTION_KEYS.md) for the message format.
 
 For a diff viewer that uses F7 and ⇧F7 to navigate differences and F16 to open the editor, try these bindings.
 

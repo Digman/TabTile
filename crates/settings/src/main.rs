@@ -19,6 +19,7 @@ use tabtile_core::app_info::{REPO_URL, releases_url};
 use tabtile_core::binding::{BindingTarget, binding, set_binding_localized as set_binding};
 use tabtile_core::config::{Config, Language, to_json_string};
 use tabtile_core::custom::{CustomSize, TargetDisplay};
+use tabtile_core::function_keys::{Output, ROW, Rule};
 use tabtile_core::hyper::{HyperKey, HyperRelay, TapAction};
 use tabtile_core::i18n::{self, Label, Lang};
 use tabtile_core::layout::RepeatMode;
@@ -413,19 +414,13 @@ impl App {
         }
         match outcome {
             RecordOutcome::Captured { shortcut } if field == 2 => {
-                ui.set_function_output_kind(1);
-                ui.set_function_output_text(shortcut.as_str().into());
+                ui.invoke_fill_function_output(shortcut.as_str().into());
             }
             RecordOutcome::Captured { shortcut } => {
                 let parsed = shortcut
                     .parse::<tabtile_core::shortcut::Shortcut>()
                     .ok()
-                    .and_then(|sc| {
-                        let index = tabtile_core::function_keys::ROW
-                            .iter()
-                            .position(|k| *k == sc.key)?;
-                        Some((sc, index))
-                    });
+                    .and_then(|sc| Some((sc, function_index(sc.key)?)));
                 let Some((sc, index)) = parsed else {
                     self.model.on_error(
                         Label {
@@ -437,7 +432,7 @@ impl App {
                     );
                     return;
                 };
-                ui.set_function_key_index(index as i32);
+                ui.set_function_key_index(index);
                 ui.set_function_ctrl(sc.mods.ctrl);
                 ui.set_function_alt(sc.mods.alt);
                 ui.set_function_shift(sc.mods.shift);
@@ -853,28 +848,7 @@ impl App {
             .cfg
             .function_keys
             .iter()
-            .map(|rule| {
-                let mods = rule.from.mods;
-                FunctionRow {
-                    app: rule.app.clone().into(),
-                    name: self.app_name(&rule.app).into(),
-                    input: rule.from.label(true).into(),
-                    label: model::function_label(rule.to).into(),
-                    output: if rule.standard() {
-                        "".into()
-                    } else {
-                        rule.to.to_string().into()
-                    },
-                    key_index: tabtile_core::function_keys::ROW
-                        .iter()
-                        .position(|k| *k == rule.from.key)
-                        .unwrap_or_default() as i32,
-                    ctrl: mods.ctrl,
-                    alt: mods.alt,
-                    shift: mods.shift,
-                    cmd: mods.cmd,
-                }
-            })
+            .map(|rule| function_row(rule, self.app_name(&rule.app)))
             .collect();
         if let Some(model) = sync_rows(&ui.get_function_rows(), rules) {
             ui.set_function_rows(model);
@@ -1364,9 +1338,59 @@ fn show_import(ui: &AppWindow, p: &ImportPreview) {
     ui.set_import_warnings(texts(&p.warnings));
 }
 
+// 第 0 项留给「未设置」，录入和载入都按 F 键编号选中菜单项。
+fn function_index(key: tabtile_core::shortcut::Key) -> Option<i32> {
+    ROW.iter().position(|&k| k == key).map(|i| i as i32 + 1)
+}
+
+fn function_row(rule: &Rule, name: String) -> FunctionRow {
+    let mods = rule.from.mods;
+    let (target, output) = if rule.standard() {
+        (ShortcutRow::default(), slint::SharedString::default())
+    } else {
+        (function_shortcut(rule.to), rule.to.to_string().into())
+    };
+    FunctionRow {
+        app: rule.app.clone().into(),
+        name: name.into(),
+        input: function_shortcut(Output::Shortcut(rule.from)),
+        target,
+        output,
+        key_index: function_index(rule.from.key).unwrap_or_default(),
+        ctrl: mods.ctrl,
+        alt: mods.alt,
+        shift: mods.shift,
+        cmd: mods.cmd,
+    }
+}
+
+fn function_shortcut(output: Output) -> ShortcutRow {
+    let keys = model::function_keycaps(output);
+    ShortcutRow {
+        key: keys.concat().into(),
+        keys: keycaps_model(&keys),
+        bound: true,
+        ..Default::default()
+    }
+}
+
 /// 创建带最新发布页地址的设置窗口，初始化失败时返回平台错误。
 fn new_window() -> Result<AppWindow, slint::PlatformError> {
     let ui = AppWindow::new()?;
+    ui.on_function_shortcut(|value| {
+        if value.trim().is_empty() {
+            return ShortcutRow::default();
+        }
+        // 草稿可以先于应用和触发键录入。只取规则解析出的目标键，沿用保存时的按键语法。
+        match Rule::new("preview", "F1", &value) {
+            Some(rule) => function_shortcut(rule.to),
+            // 非空但没有合法键帽的草稿仍可清除，界面提示无效并禁止保存。
+            None => ShortcutRow {
+                bound: true,
+                ..Default::default()
+            },
+        }
+    });
     ui.set_releases_url(releases_url().into());
     ui.set_repo_url(REPO_URL.into());
     Ok(ui)

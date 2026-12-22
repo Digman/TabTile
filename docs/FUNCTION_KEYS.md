@@ -51,7 +51,9 @@ The settings window and resident process exchange one JSON object per line. The 
 {"type":"recorded","outcome":{"type":"captured","shortcut":"shift+f4"}}
 ```
 
-Esc, loss of focus or a 15-second timeout can produce `{"type":"cancelled"}` as the outcome. A refusal returns `{"type":"rejected","shortcut":null,"reason":"…"}`. Recording requires Accessibility permission, an active settings window and Hyper Key turned off. The server follows the result with a `state` message whose `ack` matches the request's `seq`. Ignore late results after cancelling or leaving the page.
+Esc, loss of focus or a 15-second timeout can produce `{"type":"cancelled"}` as the outcome. A refusal returns `{"type":"rejected","shortcut":null,"reason":"…"}`. Recording requires Accessibility permission, an active settings window, an unpaused resident process and Hyper Key turned off. The server follows the result with a `state` message whose `ack` matches the request's `seq`. Ignore late results after cancelling or leaving the page.
+
+The editor validates a captured input against F1–F12 and keeps the previous value if the key is out of range. Capturing an output replaces its key and modifiers together. Cancelling preserves both. Clearing the input leaves the draft incomplete. Clearing the output selects the standard F key. Clearing a field or resetting the form sends no `apply` message.
 
 **Save rule** sends `apply` with a new `seq` and the full `config`. Omitting `function_keys` in `apply` preserves the rules. Sending `[]` clears them. A successful `import` replaces the entire configuration. Check for `error` before treating an acknowledgement as a successful disk write. **Reset form** changes only the editor.
 
@@ -64,4 +66,5 @@ Esc, loss of focus or a 15-second timeout can produce `{"type":"cancelled"}` as 
 - 每行一条 JSON 消息。macOS 的 `hello` 使用协议 5 和角色 `settings`。Windows 使用协议 4，不提供功能键录入消息。版本不匹配时服务端回复 `hello` 后断开。
 - 设置窗口须处于前台，常驻程序须已获辅助功能权限且未暂停，Hyper Key 须关闭。客户端每次只发送一条 `record_function` 请求，以递增的无符号 64 位整数 `seq` 标识请求，在本地记住要填写的字段。
 - 服务端通过 `recorded.outcome` 返回结果。`captured` 携带 `shortcut`，仅回填草稿。`cancel_record`、Esc、失焦或约 15 秒超时可产生 `cancelled`。拒绝录入时 `rejected` 携带 `reason`，`shortcut` 为 `null`。取消或切页后忽略迟到结果。
+- 客户端只接受 F1–F12 作为触发键，超出范围时保留原值。成功录入目标键会同时替换主键与修饰键，取消录入则全部保留。清除触发键后需重新设置才能保存，清除目标键后恢复标准功能键。清除单个字段和重置表单都不会发送 `apply`。
 - 录入结果之后的 `state.ack` 对应原请求的 `seq`。「保存规则」以新的序号和完整配置发送 `apply`。省略 `function_keys` 时保留原规则，显式传入 `[]` 时清空。成功的 `import` 整体替换配置。写入失败也会有确认消息，客户端须检查 `error`。「重置表单」只影响编辑区。
