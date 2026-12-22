@@ -9,6 +9,7 @@ use tabtile_core::binding::{
 };
 use tabtile_core::config::Language;
 use tabtile_core::config::{Config, LoadSource, parse, save_atomic, to_value};
+use tabtile_core::function_keys::Output;
 use tabtile_core::i18n::{self, Lang, Localized};
 use tabtile_core::switcher::{Input, Style};
 use tabtile_core::update::release_page;
@@ -42,11 +43,28 @@ pub enum OpenSettings {
     Spawn,
 }
 
+#[derive(Debug, Clone, Copy)]
+enum RecordTarget {
+    Binding(BindingTarget),
+    #[cfg(target_os = "macos")]
+    FunctionDraft,
+}
+
+impl RecordTarget {
+    fn is_function(self) -> bool {
+        match self {
+            Self::Binding(_) => false,
+            #[cfg(target_os = "macos")]
+            Self::FunctionDraft => true,
+        }
+    }
+}
+
 /// 进行中的录制：发起的设置连接、平台 token、目标与请求序号。
 struct Recording {
     conn: u64,
     token: u32,
-    target: BindingTarget,
+    target: RecordTarget,
     seq: u64,
 }
 
@@ -249,6 +267,15 @@ impl AppHandler {
         host.set_switcher_policy(&self.state.switcher_policy(&self.cfg));
         host.set_drag_policy(self.state.drag_policy(&self.cfg));
         host.set_hover_focus_policy(self.state.hover_focus_policy(&self.cfg));
+        // 现有 Hyper 使用全局 HID 表，不能与按设备写入同时启用。
+        #[cfg(target_os = "macos")]
+        host.set_function_keys(
+            if self.state.trusted && !self.state.paused && self.cfg.hyper.key.is_none() {
+                &self.cfg.function_keys
+            } else {
+                &[]
+            },
+        );
         let enabled = self.state.switcher_enabled();
         self.switcher.set_enabled(enabled, host);
         if enabled && self.recording.is_none() {
@@ -282,10 +309,25 @@ impl AppHandler {
     }
 
     /// 菜单暂停或恢复全部快捷键：重新同步布局快捷键并更新切换器策略。
-    fn toggle_pause(&mut self, host: &mut (impl HotkeyHost + SwitcherHost + SwitcherUi)) {
+    fn toggle_pause(
+        &mut self,
+        ops: &impl SwitcherOps,
+        sops: &impl SettingsOps,
+        host: &mut (impl HotkeyHost + SwitcherHost + SwitcherUi + MenuHost + RecordHost),
+    ) {
         self.state.paused = !self.state.paused;
-        self.resync(host);
-        self.apply_policy(host);
+        if self.state.paused && self.function_recording() {
+            self.cancel_record_for_request(ops, sops, host);
+        } else {
+            self.resync(host);
+            self.apply_policy(host);
+        }
+    }
+
+    fn function_recording(&self) -> bool {
+        self.recording
+            .as_ref()
+            .is_some_and(|r| r.target.is_function())
     }
 
     /// 切换器事件交给控制器；不是切换器事件时原样返回。`now_ms` 为处理时刻（`now_ms` 时钟），定时器与标签结果按它判定截止。
@@ -457,7 +499,7 @@ impl Handler for AppHandler {
                     }
                 }
                 Event::Menu { id: MENU_PAUSE, .. } => {
-                    self.toggle_pause(ctl);
+                    self.toggle_pause(&RealSwitcherOps, &RealSettingsOps, ctl);
                     refresh_menu = true;
                 }
                 Event::Menu { id: MENU_QUIT, .. } => ctl.quit(),
@@ -503,8 +545,21 @@ impl Handler for AppHandler {
                     hyper,
                 } => self.on_recorded(
                     token,
-                    shortcut,
+                    shortcut.map(Output::Shortcut),
                     hyper,
+                    &RealSwitcherOps,
+                    &RealSettingsOps,
+                    ctl,
+                ),
+                #[cfg(target_os = "macos")]
+                Event::ExtendedFunctionRecorded {
+                    token,
+                    modifiers,
+                    number,
+                } => self.on_recorded(
+                    token,
+                    Some(Output::Extended(modifiers, number)),
+                    false,
                     &RealSwitcherOps,
                     &RealSettingsOps,
                     ctl,
@@ -608,7 +663,7 @@ impl AppHandler {
         for inbound in self.bridge.drain() {
             match inbound {
                 Inbound::Msg { conn, msg } => self.on_client(conn, msg, ops, sops, host),
-                Inbound::Disconnected { conn } => self.on_disconnect(conn, host),
+                Inbound::Disconnected { conn } => self.on_disconnect(conn, sops, host),
             }
         }
     }
@@ -724,7 +779,11 @@ impl AppHandler {
                 let trusted = sops.accessibility_trusted(false);
                 if trusted != self.state.trusted {
                     self.state.trusted = trusted;
-                    self.resync_all(host);
+                    if !trusted && self.function_recording() {
+                        self.cancel_record_for_request(ops, sops, host);
+                    } else {
+                        self.resync_all(host);
+                    }
                     self.sync_menu(true, ops, host);
                 }
                 self.push_state(None, ops, sops);
@@ -748,7 +807,14 @@ impl AppHandler {
             }
             ClientMsg::Apply { seq, config } => {
                 self.cancel_record_for_request(ops, sops, host);
-                let report = parse(&config.to_string());
+                let mut report = parse(&config.to_string());
+                // 旧设置进程没有这个字段。新进程通过显式空数组清空，导入仍完整替换。
+                if config.get("function_keys").is_none() {
+                    report
+                        .config
+                        .function_keys
+                        .clone_from(&self.cfg.function_keys);
+                }
                 if report.source != LoadSource::Parsed || !report.warnings.is_empty() {
                     log::info!("ipc: apply rejected {}", report.warnings.join("；"));
                     let reason = report
@@ -788,14 +854,21 @@ impl AppHandler {
                 self.push_state(Some(seq), ops, sops);
             }
             ClientMsg::Record { seq, target } => {
-                self.start_record(conn, seq, target, ops, sops, host)
+                self.start_record(conn, seq, RecordTarget::Binding(target), ops, sops, host)
+            }
+            #[cfg(target_os = "macos")]
+            ClientMsg::RecordFunction { seq } => {
+                self.start_record(conn, seq, RecordTarget::FunctionDraft, ops, sops, host)
             }
             ClientMsg::Bind {
                 seq,
                 target,
                 shortcut,
             } => {
-                let outcome = match (self.record_refusal(), shortcut.parse()) {
+                let outcome = match (
+                    self.record_refusal(RecordTarget::Binding(target)),
+                    shortcut.parse(),
+                ) {
                     (Some(reason), _) => (
                         RecordOutcome::Rejected {
                             shortcut: None,
@@ -844,10 +917,11 @@ impl AppHandler {
     fn on_disconnect(
         &mut self,
         conn: u64,
+        sops: &impl SettingsOps,
         host: &mut (impl HotkeyHost + SwitcherHost + SwitcherUi + MenuHost + RecordHost),
     ) {
         if self.recording.as_ref().is_some_and(|r| r.conn == conn) {
-            self.end_record("disconnect", host);
+            self.end_record("disconnect", sops, host);
         }
         self.closed.remove(&conn);
         if self.peers.remove(&conn).is_some() {
@@ -936,9 +1010,13 @@ impl AppHandler {
             },
         };
         let ids = self.cfg.exceptions.iter().map(|e| e.app.as_str());
+        #[cfg(target_os = "macos")]
+        let ids = ids.chain(self.cfg.function_keys.iter().map(|r| r.app.as_str()));
+        let mut seen = HashSet::new();
         let app_names = ids
             .chain(self.cfg.ignored_apps.iter().map(String::as_str))
             .chain(self.cfg.hover_focus.ignored_apps.iter().map(String::as_str))
+            .filter(|id| seen.insert(*id))
             .filter_map(|id| Some((id.to_owned(), sops.app_name(id)?)))
             .collect();
         let mac = cfg!(target_os = "macos");
@@ -1052,7 +1130,16 @@ impl AppHandler {
     }
 
     /// 快捷键当前未启用时不能录制（不注册就判断不了是否被占用），返回原因。
-    fn record_refusal(&self) -> Option<&'static str> {
+    fn record_refusal(&self, target: RecordTarget) -> Option<&'static str> {
+        if target.is_function() && self.cfg.hyper.key.is_some() {
+            return Some(
+                i18n::Label {
+                    zh: "录入前请关闭 TabTile 的 Hyper Key。",
+                    en: "Turn off TabTile Hyper Key before recording.",
+                }
+                .text(self.state.lang),
+            );
+        }
         if self.state.paused {
             Some(i18n::RESUME_TO_RECORD.text(self.state.lang))
         } else if !self.state.active(&self.cfg) {
@@ -1067,12 +1154,12 @@ impl AppHandler {
         &mut self,
         conn: u64,
         seq: u64,
-        target: BindingTarget,
+        target: RecordTarget,
         ops: &impl SwitcherOps,
         sops: &impl SettingsOps,
         host: &mut (impl HotkeyHost + SwitcherHost + SwitcherUi + MenuHost + RecordHost),
     ) {
-        if let Some(reason) = self.record_refusal() {
+        if let Some(reason) = self.record_refusal(target) {
             let outcome = RecordOutcome::Rejected {
                 shortcut: None,
                 reason: reason.into(),
@@ -1088,7 +1175,12 @@ impl AppHandler {
         host.set_switcher_hotkeys(&[]);
         self.record_token = self.record_token.wrapping_add(1);
         let token = self.record_token;
-        match host.begin_recording(token) {
+        let started = match target {
+            RecordTarget::Binding(_) => host.begin_recording(token),
+            #[cfg(target_os = "macos")]
+            RecordTarget::FunctionDraft => host.begin_function_recording(token),
+        };
+        match started {
             Ok(()) => {
                 log::info!("ipc: record start target={target:?} token={token}");
                 self.recording = Some(Recording {
@@ -1099,7 +1191,7 @@ impl AppHandler {
                 });
             }
             Err(e) => {
-                self.resync_all(host);
+                self.restore_after_record(target, sops, host);
                 let outcome = RecordOutcome::Rejected {
                     shortcut: None,
                     reason: self.state.lang.record_failed(&e.message(self.state.lang)),
@@ -1109,16 +1201,35 @@ impl AppHandler {
         }
     }
 
-    /// 结束进行中的录制并恢复全部快捷键，返回被结束的录制。
+    /// 录入期间可能在后台撤权，没有前台变化或状态查询。恢复注册前同步权限和菜单。
+    fn restore_after_record(
+        &mut self,
+        target: RecordTarget,
+        sops: &impl SettingsOps,
+        host: &mut (impl HotkeyHost + SwitcherHost + SwitcherUi + MenuHost),
+    ) {
+        let revoked =
+            target.is_function() && self.state.trusted && !sops.accessibility_trusted(false);
+        if revoked {
+            self.state.trusted = false;
+        }
+        self.resync_all(host);
+        if revoked {
+            host.set_menu(&self.menu());
+        }
+    }
+
+    /// 结束进行中的录制并按当前权限恢复快捷键，返回被结束的录制。
     fn end_record(
         &mut self,
         reason: &str,
-        host: &mut (impl HotkeyHost + SwitcherHost + SwitcherUi + RecordHost),
+        sops: &impl SettingsOps,
+        host: &mut (impl HotkeyHost + SwitcherHost + SwitcherUi + MenuHost + RecordHost),
     ) -> Option<Recording> {
         let r = self.recording.take()?;
         host.end_recording();
-        self.resync_all(host);
-        log::info!("ipc: record cancelled reason={reason}");
+        self.restore_after_record(r.target, sops, host);
+        log::info!("ipc: record ended reason={reason}");
         Some(r)
     }
 
@@ -1127,9 +1238,9 @@ impl AppHandler {
         &mut self,
         ops: &impl SwitcherOps,
         sops: &impl SettingsOps,
-        host: &mut (impl HotkeyHost + SwitcherHost + SwitcherUi + RecordHost),
+        host: &mut (impl HotkeyHost + SwitcherHost + SwitcherUi + MenuHost + RecordHost),
     ) {
-        if let Some(r) = self.end_record("request", host) {
+        if let Some(r) = self.end_record("request", sops, host) {
             self.reply_record(r.conn, r.seq, (RecordOutcome::Cancelled, None), ops, sops);
         }
     }
@@ -1139,7 +1250,7 @@ impl AppHandler {
     fn on_recorded(
         &mut self,
         token: u32,
-        shortcut: Option<tabtile_core::shortcut::Shortcut>,
+        shortcut: Option<Output>,
         hyper: bool,
         ops: &impl SwitcherOps,
         sops: &impl SettingsOps,
@@ -1148,20 +1259,30 @@ impl AppHandler {
         if self.recording.as_ref().is_none_or(|r| r.token != token) {
             return;
         }
-        let Some(r) = self.recording.take() else {
+        let Some(r) = self.end_record("result", sops, host) else {
             return;
         };
-        host.end_recording();
-        self.resync_all(host);
-        let result = match shortcut {
-            None => (RecordOutcome::Cancelled, None),
-            Some(sc)
-                if hyper
-                    && matches!(
-                        r.target,
-                        BindingTarget::SwitcherSet(_) | BindingTarget::NewSwitcherSet
-                    ) =>
-            {
+        let result = match (r.target, shortcut) {
+            (_, None) | (RecordTarget::Binding(_), Some(Output::Extended(..))) => {
+                (RecordOutcome::Cancelled, None)
+            }
+            #[cfg(target_os = "macos")]
+            (RecordTarget::FunctionDraft, Some(_)) if !self.state.trusted => {
+                (RecordOutcome::Cancelled, None)
+            }
+            #[cfg(target_os = "macos")]
+            (RecordTarget::FunctionDraft, Some(sc)) => (
+                RecordOutcome::Captured {
+                    shortcut: sc.to_string(),
+                },
+                None,
+            ),
+            (
+                RecordTarget::Binding(
+                    BindingTarget::SwitcherSet(_) | BindingTarget::NewSwitcherSet,
+                ),
+                Some(Output::Shortcut(sc)),
+            ) if hyper => {
                 let reason = i18n::HYPER_NOT_FOR_SWITCHER.text(self.state.lang).into();
                 (
                     RecordOutcome::Rejected {
@@ -1171,7 +1292,9 @@ impl AppHandler {
                     None,
                 )
             }
-            Some(sc) => self.judge(r.target, sc, ops, host),
+            (RecordTarget::Binding(target), Some(Output::Shortcut(sc))) => {
+                self.judge(target, sc, ops, host)
+            }
         };
         self.reply_record(r.conn, r.seq, result, ops, sops);
     }
@@ -1262,6 +1385,8 @@ impl AppHandler {
         sops: &impl SettingsOps,
     ) {
         let (shortcut, reason) = match &outcome {
+            #[cfg(target_os = "macos")]
+            RecordOutcome::Captured { .. } => (None, ""),
             RecordOutcome::Saved { shortcut } => (Some(shortcut.as_str()), ""),
             RecordOutcome::Conflict { shortcut, reason } => {
                 (Some(shortcut.as_str()), reason.as_str())
@@ -1270,6 +1395,8 @@ impl AppHandler {
             RecordOutcome::Cancelled => (None, ""),
         };
         let kind = match &outcome {
+            #[cfg(target_os = "macos")]
+            RecordOutcome::Captured { .. } => "captured",
             RecordOutcome::Saved { .. } => "saved",
             RecordOutcome::Conflict { .. } => "conflict",
             RecordOutcome::Rejected { .. } => "rejected",
@@ -1304,7 +1431,9 @@ impl AppHandler {
         if self.recording.is_none() {
             return self.foreground_app(app, trusted, ops, host);
         }
-        if SETTINGS_APPS.iter().any(|s| app.eq_ignore_ascii_case(s)) {
+        if (trusted || !self.function_recording())
+            && SETTINGS_APPS.iter().any(|s| app.eq_ignore_ascii_case(s))
+        {
             self.switcher.on_foreground_app(&app, ops);
             self.state.foreground_app = app;
             self.state.trusted = trusted;
@@ -1504,7 +1633,7 @@ mod tests {
                 .iter()
                 .any(|(_, m)| matches!(m, ServerMsg::Raise { .. }))
         );
-        r.h.on_disconnect(1, &mut r.host);
+        r.h.on_disconnect(1, &r.sops, &mut r.host);
         r.sops.running.set(false);
         r.h.on_foreground(
             "example".into(),
@@ -1568,7 +1697,7 @@ mod tests {
                 page: Some(SettingsPage::Welcome)
             }
         )));
-        r.h.on_disconnect(1, &mut r.host);
+        r.h.on_disconnect(1, &r.sops, &mut r.host);
         r.sops.running.set(false);
         assert_eq!(r.h.open_settings(&r.sops, None), Ok(OpenSettings::Spawn));
         r.hello(2, Role::Settings);
@@ -1727,14 +1856,16 @@ mod tests {
 
     #[test]
     fn policy_follows_pause_and_trust() {
+        let sops = crate::fakes::FakeSettingsOps::default();
+        let ops = FakeSwitcherOps::new(vec![]);
         let mut h = handler(&[]);
         let mut host = FakeHost::default();
         let enabled = |host: &FakeHost| host.policies.last().map(|p| p.enabled);
-        h.started(true, &FakeSwitcherOps::new(vec![]), &mut host);
+        h.started(true, &ops, &mut host);
         assert_eq!(enabled(&host), Some(true));
-        h.toggle_pause(&mut host);
+        h.toggle_pause(&ops, &sops, &mut host);
         assert_eq!(enabled(&host), Some(false));
-        h.toggle_pause(&mut host);
+        h.toggle_pause(&ops, &sops, &mut host);
         assert_eq!(enabled(&host), Some(true));
         h.foreground_app(
             "com.apple.finder".into(),
@@ -1762,9 +1893,38 @@ mod tests {
         assert!(state.app_names.contains_key("com.example.layout"));
     }
 
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn function_keys_follow_pause_trust_and_hyper() {
+        let sops = crate::fakes::FakeSettingsOps::default();
+        let ops = FakeSwitcherOps::new(vec![]);
+        let mut h = handler(&[]);
+        let mut host = FakeHost::default();
+        h.started(true, &ops, &mut host);
+        assert!(host.function_keys.is_empty());
+        let mut cfg = h.cfg.clone();
+        cfg.function_keys
+            .push(tabtile_core::function_keys::Rule::new("example", "f7", "").unwrap());
+        h.apply_config(cfg.clone(), false, &ops, &mut host);
+        assert_eq!(host.function_keys, cfg.function_keys);
+        h.toggle_pause(&ops, &sops, &mut host);
+        assert!(host.function_keys.is_empty());
+        h.toggle_pause(&ops, &sops, &mut host);
+        assert_eq!(host.function_keys, cfg.function_keys);
+        cfg.hyper.key = Some(tabtile_core::hyper::HyperKey::CapsLock);
+        h.apply_config(cfg.clone(), false, &ops, &mut host);
+        assert!(host.function_keys.is_empty());
+        cfg.hyper.key = None;
+        h.apply_config(cfg, false, &ops, &mut host);
+        assert_eq!(host.function_keys.len(), 1);
+        h.foreground_app("other".into(), false, &ops, &mut host);
+        assert!(host.function_keys.is_empty());
+    }
+
     /// 悬停聚焦策略：配置开启、已授权且未暂停时下发配置里的设置，否则下发 None；改配置后重新下发。
     #[test]
     fn hover_policy_follows_config_pause_and_trust() {
+        let sops = crate::fakes::FakeSettingsOps::default();
         let ops = FakeSwitcherOps::new(vec![]);
         let mut h = handler(&[]);
         let mut host = FakeHost::default();
@@ -1781,9 +1941,9 @@ mod tests {
             host.hover_policies.last(),
             Some(&Some(cfg.hover_focus.clone()))
         );
-        h.toggle_pause(&mut host);
+        h.toggle_pause(&ops, &sops, &mut host);
         assert_eq!(host.hover_policies.last(), Some(&None));
-        h.toggle_pause(&mut host);
+        h.toggle_pause(&ops, &sops, &mut host);
         assert_eq!(
             host.hover_policies.last(),
             Some(&Some(cfg.hover_focus.clone()))
@@ -1794,9 +1954,11 @@ mod tests {
 
     #[test]
     fn drag_policy_follows_config_pause_and_trust() {
+        let sops = crate::fakes::FakeSettingsOps::default();
+        let ops = FakeSwitcherOps::new(vec![]);
         let mut h = handler(&["com.example.ignored"]);
         let mut host = FakeHost::default();
-        h.started(true, &FakeSwitcherOps::new(vec![]), &mut host);
+        h.started(true, &ops, &mut host);
         let want = tabtile_core::drag::default_drag(cfg!(windows));
         assert_eq!(
             host.drag_policies.last(),
@@ -1806,9 +1968,9 @@ mod tests {
                 ignored_apps: vec!["com.example.ignored".into()],
             }))
         );
-        h.toggle_pause(&mut host);
+        h.toggle_pause(&ops, &sops, &mut host);
         assert_eq!(host.drag_policies.last(), Some(&None));
-        h.toggle_pause(&mut host);
+        h.toggle_pause(&ops, &sops, &mut host);
         assert!(matches!(host.drag_policies.last(), Some(Some(_))));
         h.foreground_app(
             "com.apple.finder".into(),
@@ -1831,7 +1993,7 @@ mod tests {
             false,
         );
         let mut host = FakeHost::default();
-        off.started(true, &FakeSwitcherOps::new(vec![]), &mut host);
+        off.started(true, &ops, &mut host);
         assert_eq!(host.drag_policies.last(), Some(&None));
     }
 
@@ -2547,6 +2709,33 @@ mod ipc_tests {
     }
 
     #[test]
+    fn older_settings_preserve_function_keys_until_explicitly_cleared() {
+        let mut cfg = bare();
+        cfg.function_keys
+            .push(tabtile_core::function_keys::Rule::new("org.test", "F4", "f16").unwrap());
+        let mut r = Rig::new("apply-old-function-keys", cfg);
+        r.hello(1, Role::Settings);
+        let mut old = to_value(&bare());
+        old.as_object_mut().unwrap().remove("function_keys");
+        r.send(
+            1,
+            ClientMsg::Apply {
+                seq: 1,
+                config: old,
+            },
+        );
+        assert_eq!(r.h.cfg.function_keys.len(), 1);
+        r.send(
+            1,
+            ClientMsg::Apply {
+                seq: 2,
+                config: to_value(&bare()),
+            },
+        );
+        assert!(r.h.cfg.function_keys.is_empty());
+    }
+
+    #[test]
     fn server_rejects_mismatched_hello() {
         let mut r = Rig::new("mismatch", bare());
         r.send(
@@ -2982,7 +3171,7 @@ mod ipc_tests {
         let mut r = Rig::new("pause", bare());
         r.hello(1, Role::Settings);
         r.sent();
-        r.h.toggle_pause(&mut r.host);
+        r.h.toggle_pause(&r.ops, &r.sops, &mut r.host);
         r.h.finish_event(true, &r.ops, &r.sops, &mut r.host);
         let (ack, state) = last_state(&r.sent()).unwrap();
         assert_eq!(ack, None);
@@ -3069,7 +3258,7 @@ mod ipc_tests {
             .position(|m| matches!(m, ServerMsg::State { .. }));
         let raise_at = sent.iter().position(|m| *m == raise_about);
         assert!(state_at.is_some() && raise_at > state_at, "{sent:?}");
-        r.h.on_disconnect(1, &mut r.host);
+        r.h.on_disconnect(1, &r.sops, &mut r.host);
         r.hello(2, Role::Settings);
         assert!(!r.sent().iter().any(|(_, m)| *m == raise_about));
     }
@@ -3205,7 +3394,7 @@ mod ipc_tests {
         let mut r = Rig::new("numbers-disconnect", bare());
         r.hello(1, Role::Settings);
         r.send(1, ClientMsg::ShowDisplayNumbers { on: true });
-        r.h.on_disconnect(1, &mut r.host);
+        r.h.on_disconnect(1, &r.sops, &mut r.host);
         assert_eq!(r.host.numbers.last(), Some(&None));
     }
 
@@ -3259,7 +3448,7 @@ mod ipc_tests {
     fn disconnect_clears_settings_conn() {
         let mut r = Rig::new("disconnect", bare());
         r.hello(1, Role::Settings);
-        r.h.on_disconnect(1, &mut r.host);
+        r.h.on_disconnect(1, &r.sops, &mut r.host);
         assert_eq!(r.h.settings_conn, None);
         let _ = Path::new("");
     }
@@ -3293,7 +3482,14 @@ mod ipc_tests {
 
     fn recorded(r: &mut Rig, token: u32, shortcut: Option<&str>) {
         let shortcut = shortcut.map(sc);
-        r.h.on_recorded(token, shortcut, false, &r.ops, &r.sops, &mut r.host);
+        r.h.on_recorded(
+            token,
+            shortcut.map(Output::Shortcut),
+            false,
+            &r.ops,
+            &r.sops,
+            &mut r.host,
+        );
     }
 
     /// 开着 Hyper Key 的录制用处理者。
@@ -3329,7 +3525,7 @@ mod ipc_tests {
         let token = *r.host.recordings.last().unwrap();
         r.h.on_recorded(
             token,
-            Some(sc("ctrl+alt+shift+cmd+k")),
+            Some(Output::Shortcut(sc("ctrl+alt+shift+cmd+k"))),
             true,
             &r.ops,
             &r.sops,
@@ -3370,6 +3566,155 @@ mod ipc_tests {
             r.h.state(&r.ops, &r.sops).hyper,
             HyperStatus::NoAccessibility
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn function_capture_rechecks_permission_without_foreground_or_poll() {
+        for key in [None, Some("f7")] {
+            let mut r = recording_rig("function-revoked");
+            r.send(1, ClientMsg::RecordFunction { seq: 7 });
+            let token = r.h.recording.as_ref().unwrap().token;
+            let menus = r.host.menus.len();
+            r.sops.untrusted.set(true);
+            recorded(&mut r, token, key);
+            let sent = r.sent();
+            assert_eq!(outcomes(&sent), [RecordOutcome::Cancelled]);
+            let (ack, state) = last_state(&sent).unwrap();
+            assert_eq!(ack, Some(7));
+            assert_eq!(state.accessibility, Some(false));
+            assert_eq!(r.host.menus.len(), menus + 1);
+            assert!(r.host.registered.is_empty());
+            assert!(r.host.function_keys.is_empty());
+            assert!(!r.path().exists());
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn function_capture_start_failure_and_disconnect_respect_revocation() {
+        for fail in [true, false] {
+            let mut r = recording_rig("function-revoked-exit");
+            if fail {
+                r.sops.untrusted.set(true);
+                r.host.record_fail = Some("没有辅助功能权限".into());
+            }
+            r.send(1, ClientMsg::RecordFunction { seq: 7 });
+            if fail {
+                assert!(matches!(
+                    &outcomes(&r.sent())[..],
+                    [RecordOutcome::Rejected { .. }]
+                ));
+            } else {
+                r.sops.untrusted.set(true);
+                r.h.on_disconnect(1, &r.sops, &mut r.host);
+                assert!(r.sent().is_empty());
+            }
+            assert!(!r.h.state.trusted);
+            assert!(r.h.recording.is_none());
+            assert!(r.host.registered.is_empty());
+            assert!(!r.path().exists());
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn function_capture_revoked_or_paused_cancels_even_without_rules() {
+        for configured in [false, true] {
+            for pause in [false, true] {
+                let mut r = recording_rig("function-cancel");
+                if configured {
+                    let mut cfg = r.h.cfg.clone();
+                    cfg.function_keys
+                        .push(tabtile_core::function_keys::Rule::new("demo", "f4", "f16").unwrap());
+                    r.apply(cfg);
+                }
+                r.send(1, ClientMsg::RecordFunction { seq: 7 });
+                let token = r.h.recording.as_ref().unwrap().token;
+                if pause {
+                    r.h.toggle_pause(&r.ops, &r.sops, &mut r.host);
+                } else {
+                    r.sops.untrusted.set(true);
+                    r.send(1, ClientMsg::GetState);
+                }
+                assert!(
+                    r.h.recording.is_none(),
+                    "pause={pause} configured={configured}"
+                );
+                assert_eq!(r.host.record_ends, 1);
+                let sent = r.sent();
+                assert_eq!(outcomes(&sent), [RecordOutcome::Cancelled]);
+                assert!(
+                    sent.iter()
+                        .any(|(_, m)| matches!(m, ServerMsg::State { ack: Some(7), .. }))
+                );
+                recorded(&mut r, token, Some("f7"));
+                assert!(outcomes(&r.sent()).is_empty());
+                assert!(!r.path().exists());
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn extended_function_capture_is_never_a_global_binding() {
+        let mut r = recording_rig("function-extended");
+        r.send(1, ClientMsg::RecordFunction { seq: 1 });
+        let output = Output::Extended(sc("shift+f4").mods, 16);
+        let token = r.h.recording.as_ref().unwrap().token;
+        r.h.on_recorded(token, Some(output), false, &r.ops, &r.sops, &mut r.host);
+        assert_eq!(
+            outcomes(&r.sent()),
+            [RecordOutcome::Captured {
+                shortcut: "shift+f16".into()
+            }]
+        );
+        record(&mut r, 2, BindingTarget::Action(Action::MoveDown));
+        let token = r.h.recording.as_ref().unwrap().token;
+        r.h.on_recorded(token, Some(output), false, &r.ops, &r.sops, &mut r.host);
+        assert_eq!(outcomes(&r.sent()), [RecordOutcome::Cancelled]);
+        assert!(!r.path().exists());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn function_capture_returns_draft_and_leaves_bindings_alone() {
+        let mut r = recording_rig("function-draft");
+        let before = to_value(&r.h.cfg);
+        let keys = r.host.registered.clone();
+        for (seq, key) in [
+            (1, "f7"),
+            (2, "shift+f4"),
+            (3, "shift+cmd+right_bracket"),
+            (4, "ctrl+alt+shift+up"),
+        ] {
+            r.send(1, ClientMsg::RecordFunction { seq });
+            let token = r.h.recording.as_ref().unwrap().token;
+            assert!(r.host.registered.is_empty());
+            recorded(&mut r, token, Some(key));
+            let sent = r.sent();
+            assert_eq!(
+                outcomes(&sent),
+                vec![RecordOutcome::Captured {
+                    shortcut: key.into()
+                }]
+            );
+            assert_eq!(last_state(&sent).unwrap().0, Some(seq));
+            assert_eq!(r.host.registered, keys);
+            assert_eq!(to_value(&r.h.cfg), before);
+        }
+        r.send(1, ClientMsg::RecordFunction { seq: 5 });
+        r.send(1, ClientMsg::CancelRecord);
+        assert_eq!(outcomes(&r.sent()), vec![RecordOutcome::Cancelled]);
+        assert_eq!(r.host.registered, keys);
+        assert_eq!(to_value(&r.h.cfg), before);
+        let mut hyper = hyper_rig("function-hyper");
+        hyper.send(1, ClientMsg::RecordFunction { seq: 1 });
+        assert!(hyper.host.recordings.is_empty());
+        assert!(matches!(
+            &outcomes(&hyper.sent())[..],
+            [RecordOutcome::Rejected { .. }]
+        ));
     }
 
     #[test]
@@ -3511,7 +3856,7 @@ mod ipc_tests {
     #[test]
     fn record_refused_while_paused() {
         let mut r = recording_rig("rec-paused");
-        r.h.toggle_pause(&mut r.host);
+        r.h.toggle_pause(&r.ops, &r.sops, &mut r.host);
         record(&mut r, 3, BindingTarget::Action(Action::MoveDown));
         assert!(r.host.recordings.is_empty());
         let sent = r.sent();
@@ -3635,7 +3980,7 @@ mod ipc_tests {
         let before = r.host.registered.clone();
         record(&mut r, 1, BindingTarget::Action(Action::MoveDown));
         r.sent();
-        r.h.on_disconnect(1, &mut r.host);
+        r.h.on_disconnect(1, &r.sops, &mut r.host);
         assert!(r.host.record_ends >= 1);
         assert_eq!(r.host.registered, before);
         assert!(r.h.recording.is_none());
@@ -3737,7 +4082,7 @@ mod ipc_tests {
             &outcomes(&r.sent())[..],
             [tabtile_ipc::RecordOutcome::Saved { .. }]
         ));
-        r.h.toggle_pause(&mut r.host);
+        r.h.toggle_pause(&r.ops, &r.sops, &mut r.host);
         r.send(
             1,
             ClientMsg::Bind {

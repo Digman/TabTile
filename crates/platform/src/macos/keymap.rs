@@ -31,10 +31,22 @@ pub fn key_for_carbon(code: u32) -> Option<Key> {
         .find(|k| carbon_keycode(*k) == Some(code))
 }
 
+const F13_TO_F20: [u32; 8] = [0x69, 0x6B, 0x71, 0x6A, 0x40, 0x4F, 0x50, 0x5A];
+
+pub(super) fn extended_function_code(n: u8) -> Option<u32> {
+    F13_TO_F20.get(usize::from(n.checked_sub(13)?)).copied()
+}
+
+pub(super) fn extended_function_number(code: u32) -> Option<u8> {
+    F13_TO_F20
+        .iter()
+        .position(|&key| key == code)
+        .map(|i| i as u8 + 13)
+}
+
 /// Carbon 虚拟键码是否为功能键 F1–F20（会话中按它放行给其他应用的全局快捷键）。
 pub fn is_function_key(code: u32) -> bool {
-    const F13_TO_F20: [u32; 8] = [0x69, 0x6B, 0x71, 0x6A, 0x40, 0x4F, 0x50, 0x5A];
-    F13_TO_F20.contains(&code)
+    extended_function_number(code).is_some()
         || key_for_carbon(code).is_some_and(|k| {
             use Key::*;
             matches!(
@@ -82,6 +94,13 @@ mod tests {
     /// F1–F20 是功能键；字母、数字、方向键不是。
     #[test]
     fn function_keys() {
+        for n in 13..=20 {
+            assert_eq!(
+                extended_function_number(extended_function_code(n).unwrap()),
+                Some(n)
+            );
+        }
+        assert_eq!(extended_function_number(0x76), None);
         for code in [0x7A, 0x6F, 0x69, 0x6B, 0x71, 0x6A, 0x40, 0x4F, 0x50, 0x5A] {
             assert!(is_function_key(code), "{code:#x}");
         }

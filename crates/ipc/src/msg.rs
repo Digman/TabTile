@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 pub use tabtile_core::binding::BindingTarget;
 
 /// 协议版本；设置程序与常驻程序来自同一安装包，正常一致。增减消息时加一。
-pub const PROTOCOL: u32 = 4;
+pub const PROTOCOL: u32 = if cfg!(target_os = "macos") { 5 } else { 4 };
 
 /// 连接方身份：设置窗口，或把“打开设置”转发给已运行实例的第二个实例。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -47,6 +47,11 @@ pub enum ClientMsg {
     Record {
         seq: u64,
         target: BindingTarget,
+    },
+    /// 仅将组合回填给设置窗口，不注册、不保存。沿用 CancelRecord 和 State.ack。
+    #[cfg(target_os = "macos")]
+    RecordFunction {
+        seq: u64,
     },
     /// 仅预设：跳过平台抓取，走与录制相同的判定。
     Bind {
@@ -121,6 +126,11 @@ pub enum SettingsPage {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum RecordOutcome {
+    /// 录入应用功能键表单的草稿，仍需用户明确保存。
+    #[cfg(target_os = "macos")]
+    Captured {
+        shortcut: String,
+    },
     Saved {
         shortcut: String,
     },
@@ -239,7 +249,7 @@ mod tests {
     /// 旧状态缺少语言字段时仍可读取，连接版本使用新协议号。
     #[test]
     fn protocol_bumped() {
-        assert_eq!(PROTOCOL, 4);
+        assert_eq!(PROTOCOL, if cfg!(target_os = "macos") { 5 } else { 4 });
         let mut json = serde_json::to_value(state(LoginState::Off)).unwrap();
         json.as_object_mut().unwrap().remove("lang");
         assert_eq!(
@@ -326,6 +336,25 @@ mod tests {
         };
         let text = serde_json::to_string(&m).unwrap();
         assert_eq!(serde_json::from_str::<ServerMsg>(&text).unwrap(), m);
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn function_capture_round_trip() {
+        let msg = ClientMsg::RecordFunction { seq: 7 };
+        assert_eq!(
+            serde_json::from_value::<ClientMsg>(serde_json::to_value(&msg).unwrap()).unwrap(),
+            msg
+        );
+        let reply = ServerMsg::Recorded {
+            outcome: RecordOutcome::Captured {
+                shortcut: "shift+f4".into(),
+            },
+        };
+        assert_eq!(
+            serde_json::from_value::<ServerMsg>(serde_json::to_value(&reply).unwrap()).unwrap(),
+            reply
+        );
     }
 
     #[test]

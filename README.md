@@ -71,6 +71,33 @@ Known limitations:
 - Pinned tabs are not recognized. W tries to close them like any other tab; if the browser shows no close button on a pinned tab, TabTile reports that it couldn’t close the tab.
 - On macOS, tabs of windows on other desktops cannot be read, so those windows are not in the tab list.
 
+## App Function Keys on macOS
+
+Open **Settings → App Function Keys** and choose a running app or application file. Click **Record input** and press F1–F12 with optional modifiers, or use the list and checkboxes.
+
+- **Standard F key** sends that key with its modifiers to the frontmost app without Fn.
+- Click **Record output** to show the highlighted **Custom** field immediately. Press a shortcut, or cancel to restore the previous output. To type a shortcut manually, select **Custom** and join modifiers (`ctrl`, `alt`, `shift`, `cmd`) and a physical key name with `+`.
+- For keyboards without physical F13–F20 keys, choose one from the output list and check any required modifiers.
+
+Recording fills in the form. Click **Save rule** to apply it. While recording, supported keyboards temporarily send standard function keys. Press Esc, click Cancel, leave the page, switch apps or wait about 15 seconds to cancel. **Load** edits an existing rule. Saving the same input for the same app updates its output. A different input adds a rule. There are no rules by default. Other keys keep their usual controls. Switching apps applies the new app’s rules or restores the original controls.
+
+**Reset form** clears the editor and returns to F1 and **Standard F key**. Saved rules stay in place. See the [configuration and IPC reference](docs/FUNCTION_KEYS.md) for the message format.
+
+For a diff viewer that uses F7 and ⇧F7 to navigate differences and F16 to open the editor, try these bindings.
+
+| Input | Output field | Result |
+| --- | --- | --- |
+| F7 | Standard F key | Standard F7, preserving Shift for ⇧F7 |
+| F4 | `f16` | Open the current file |
+| ⇧F4 | `shift+f16` | Send ⇧F16 |
+| F8 | `cmd+shift+right_bracket` | Send ⌘⇧] |
+
+Other modifier combinations of a selected key send that standard F key with the original modifiers. The app must support the output shortcut. The optional `function_keys` configuration array uses full bundle identifiers, for example `[{"app":"com.example.viewer","from":"f7","to":"f7"}]`. Windows preserves these rules without applying them.
+
+- Accessibility access is required. Enabling TabTile Hyper Key pauses this feature because Hyper Key writes a global mapping table. Avoid assigning the same keys in other remappers.
+- TabTile temporarily adds mappings using each keyboard’s macOS top-row table. For hardware that handles media keys in firmware without exposing that table, only standard F keys received by macOS can be handled. Conflicting mappings are left alone.
+- Pausing, locking the screen or quitting normally removes the temporary mappings. After a crash or forced quit, reopen TabTile to restore mappings from `function-keys.recovery` for the current boot session. If recovery fails, quit other remappers and restart macOS.
+
 ## Hyper Key
 
 Choose the key at the top of **Layout shortcuts** in Settings. Hold it and press another key to press that key with ⌃⌥⇧⌘ (Ctrl+Alt+Shift+Win on Windows). Combinations that TabTile uses run its actions; the rest go to the app in front. When Caps Lock is the Hyper Key, tapping it alone can keep its usual job (on macOS this includes switching input sources with Caps Lock), or do nothing. The modifier keys on either side also work as the Hyper Key. The one you choose stops acting as a regular modifier, so use the same key on the other side for your usual shortcuts and capital letters. On Windows, choosing Left Win means the Start menu and Win shortcuts stop working unless your keyboard has a right Win key, and Left Alt has no replacement on layouts where Right Alt is AltGr.

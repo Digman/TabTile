@@ -196,6 +196,8 @@ pub struct FakeHost {
     pub policies: Vec<tabtile_platform::SwitcherPolicy>,
     /// 每次设置的鼠标拖动策略。
     pub drag_policies: Vec<Option<tabtile_platform::DragPolicy>>,
+    #[cfg(target_os = "macos")]
+    pub function_keys: Vec<tabtile_core::function_keys::Rule>,
     pub hover_policies: Vec<Option<tabtile_platform::HoverFocusSettings>>,
     /// 切换器会话控制调用（同 `FakeUi::calls`）。
     pub ui_calls: Vec<String>,
@@ -256,6 +258,11 @@ impl crate::state::SwitcherHost for FakeHost {
 
     fn set_hover_focus_policy(&mut self, policy: Option<tabtile_platform::HoverFocusSettings>) {
         self.hover_policies.push(policy);
+    }
+
+    #[cfg(target_os = "macos")]
+    fn set_function_keys(&mut self, rules: &[tabtile_core::function_keys::Rule]) {
+        self.function_keys = rules.to_vec();
     }
 
     fn request_screen_capture(&mut self) {
@@ -440,6 +447,11 @@ impl crate::state::RecordHost for FakeHost {
         }
         self.recordings.push(token);
         Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    fn begin_function_recording(&mut self, token: u32) -> Result<(), PlatformError> {
+        self.begin_recording(token)
     }
 
     fn end_recording(&mut self) {

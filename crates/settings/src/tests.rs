@@ -1067,6 +1067,311 @@ fn sidebar_fits_min_window_height() {
     assert!(bottom <= 520.0, "退出项下沿 {bottom}");
 }
 
+#[test]
+fn mac_sidebar_fits_min_window_height() {
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = zh_window();
+    ui.set_mac(true);
+    ui.set_unified_titlebar(true);
+    ui.window().set_size(slint::LogicalSize::new(760., 590.));
+    ui.set_ready(true);
+    ui.set_page(10);
+    ui.show().unwrap();
+    let quit = nav_item(&ui, "退出 TabTile");
+    let bottom = quit.absolute_position().y + quit.size().height;
+    assert!(bottom <= 590., "退出项下沿 {bottom}");
+    let find = |label: &str| {
+        i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, label)
+            .next()
+            .unwrap()
+    };
+    ui.set_function_recording(2);
+    ui.set_waiting(true);
+    for (lang, reset, save, prompt) in [
+        (Lang::Zh, "重置表单", "保存规则", "请按下快捷键…"),
+        (Lang::En, "Reset form", "Save rule", "Press a shortcut…"),
+    ] {
+        select_language(lang).unwrap();
+        let (reset, save, prompt) = (find(reset), find(save), find(prompt));
+        assert_eq!(reset.accessible_enabled(), Some(false));
+        assert!(reset.absolute_position().x + reset.size().width <= save.absolute_position().x);
+        assert!(save.absolute_position().x + save.size().width <= 760.);
+        assert!(
+            prompt.size().width > 0. && prompt.absolute_position().x + prompt.size().width <= 760.
+        );
+    }
+}
+
+#[test]
+fn mac_function_keys_page_select_save_load_and_remove() {
+    use i_slint_backend_testing::ElementHandle;
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = zh_window();
+    ui.set_ready(true);
+    ui.set_mac(true);
+    ui.set_page(0);
+    ui.show().unwrap();
+    nav_item(&ui, "应用功能键").invoke_accessible_default_action();
+    assert_eq!(ui.get_page(), 10);
+    let saved = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let dest = saved.clone();
+    ui.on_save_function(move |app, from, to| {
+        dest.borrow_mut()
+            .push((app.to_string(), from.to_string(), to.to_string()))
+    });
+    ui.set_function_app("org.first".into());
+    let click = |label: &str| {
+        ElementHandle::find_by_accessible_label(&ui, label)
+            .next()
+            .unwrap()
+            .invoke_accessible_default_action()
+    };
+    click("保存规则");
+    assert_eq!(
+        saved.borrow()[0],
+        ("org.first".into(), "F1".into(), "".into())
+    );
+    ui.set_function_rows(ModelRc::new(VecModel::from(vec![FunctionRow {
+        app: "org.second".into(),
+        key_index: 3,
+        shift: true,
+        input: "⇧F4".into(),
+        output: "shift+f16".into(),
+        ..Default::default()
+    }])));
+    click("载入");
+    click("保存规则");
+    assert_eq!(
+        saved.borrow()[1],
+        ("org.second".into(), "shift+F4".into(), "shift+f16".into())
+    );
+    assert_eq!(ui.get_function_app(), "org.second");
+    ui.set_function_name("Second".into());
+    ui.set_function_ctrl(true);
+    ui.set_function_alt(true);
+    ui.set_function_cmd(true);
+    ui.set_function_output_kind(5);
+    ui.set_function_extra_shift(true);
+    ui.set_function_extra_ctrl(true);
+    ui.set_function_extra_alt(true);
+    ui.set_function_extra_cmd(true);
+    let removed = std::rc::Rc::new(std::cell::Cell::new(-1));
+    let idx = removed.clone();
+    ui.on_remove_function(move |i| idx.set(i));
+    click("重置表单");
+    assert!(ui.get_function_app().is_empty() && ui.get_function_name().is_empty());
+    assert_eq!(ui.get_function_key_index(), 0);
+    assert!(!ui.get_function_shift() && !ui.get_function_ctrl());
+    assert!(!ui.get_function_alt() && !ui.get_function_cmd());
+    assert_eq!(ui.get_function_output_kind(), 0);
+    assert!(ui.get_function_output_text().is_empty());
+    assert!(!ui.get_function_extra_shift() && !ui.get_function_extra_ctrl());
+    assert!(!ui.get_function_extra_alt() && !ui.get_function_extra_cmd());
+    assert_eq!(ui.get_function_rows().row_count(), 1);
+    assert_eq!(saved.borrow().len(), 2);
+    assert_eq!(removed.get(), -1);
+    click("载入");
+    assert_eq!(ui.get_function_app(), "org.second");
+    assert_eq!(ui.get_function_key_index(), 3);
+    assert!(ui.get_function_shift());
+    assert_eq!(ui.get_function_output_text(), "shift+f16");
+    click("删除");
+    assert_eq!(removed.get(), 0);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn function_capture_only_fills_the_selected_field() {
+    use i_slint_backend_testing::ElementHandle;
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = zh_window();
+    let endpoint = tabtile_ipc::endpoint_for(Path::new(&format!(
+        "function-record-test-{}",
+        std::process::id()
+    )));
+    let listener = tabtile_ipc::listen(&endpoint).unwrap();
+    let conn = conn::start(&endpoint, |_| {}, || {}).unwrap();
+    let _peer = listener.accept().unwrap();
+    let mut app = App::new(&ui, conn, Lang::Zh);
+    ui.set_mac(true);
+    ui.set_ready(true);
+    ui.set_page(10);
+    ui.set_function_app("org.test".into());
+    ui.show().unwrap();
+    let saved = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let dest = saved.clone();
+    ui.on_save_function(move |_, from, to| {
+        dest.borrow_mut().push((from.to_string(), to.to_string()))
+    });
+    let click = |label: &str| {
+        ElementHandle::find_by_accessible_label(&ui, label)
+            .next()
+            .unwrap()
+            .invoke_accessible_default_action()
+    };
+    let weak = ui.as_weak();
+    ui.on_record_function(move |field| weak.unwrap().set_function_recording(field));
+    let capture = |shortcut: &str| RecordOutcome::Captured {
+        shortcut: shortcut.into(),
+    };
+    click("录入触发键");
+    assert_eq!(ui.get_function_recording(), 1);
+    app.finish_function(&ui, &capture("shift+f4"));
+    assert_eq!(ui.get_function_key_index(), 3);
+    assert!(ui.get_function_shift());
+    click("录入目标键");
+    assert_eq!(ui.get_function_recording(), 2);
+    let output_type = || combobox(&ui, "目标快捷键").accessible_value().unwrap();
+    let prompt = || ElementHandle::find_by_accessible_label(&ui, "请按下快捷键…").next();
+    assert_eq!(output_type(), "自定义");
+    assert!(prompt().is_some());
+    click("取消录入");
+    assert_eq!(output_type(), "标准功能键");
+    assert!(prompt().is_none());
+    click("录入目标键");
+    app.finish_function(&ui, &capture("shift+cmd+right_bracket"));
+    assert!(prompt().is_none());
+    assert_eq!(output_type(), "自定义");
+    assert!(saved.borrow().is_empty());
+    click("保存规则");
+    assert_eq!(
+        saved.borrow()[0],
+        ("shift+F4".into(), "shift+cmd+right_bracket".into())
+    );
+    click("录入触发键");
+    app.finish_function(&ui, &capture("f16"));
+    assert!(app.model.notice.take().is_some());
+    click("录入触发键");
+    app.finish_function(&ui, &capture("cmd+a"));
+    assert_eq!(ui.get_function_key_index(), 3);
+    assert!(app.model.notice.is_some());
+    click("录入目标键");
+    app.finish_function(&ui, &RecordOutcome::Cancelled);
+    assert_eq!(
+        ui.get_function_output_text().as_str(),
+        "shift+cmd+right_bracket"
+    );
+    let menu = combobox(&ui, "目标快捷键");
+    for _ in 0..4 {
+        menu.invoke_accessible_increment_action();
+    }
+    assert_eq!(ui.get_function_output_kind(), 5); // 自定义 → F16
+    ElementHandle::find_by_accessible_label(&ui, "⇧")
+        .last()
+        .unwrap()
+        .invoke_accessible_default_action();
+    click("录入目标键");
+    assert_eq!(output_type(), "自定义");
+    assert!(prompt().is_some());
+    app.finish_function(&ui, &RecordOutcome::Cancelled);
+    assert_eq!(output_type(), "F16");
+    assert!(ui.get_function_extra_shift());
+    click("保存规则");
+    assert_eq!(saved.borrow()[1], ("shift+F4".into(), "shift+F16".into()));
+    ui.set_page(0);
+    slint::platform::update_timers_and_animations();
+    ui.set_page(10);
+    slint::platform::update_timers_and_animations();
+    click("保存规则");
+    assert_eq!(saved.borrow()[2], ("shift+F4".into(), "shift+F16".into()));
+    click("录入触发键");
+    app.finish_function(&ui, &capture("f7"));
+    ui.set_function_output_kind(0);
+    click("保存规则");
+    assert_eq!(saved.borrow()[3], ("F7".into(), "".into()));
+    click("录入触发键");
+    ui.set_page(0);
+    app.page_changed();
+    assert_eq!(ui.get_function_recording(), 0);
+    ui.set_page(10);
+    app.finish_function(&ui, &capture("f1"));
+    assert_eq!(ui.get_function_key_index(), 6);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn function_capture_ipc_cancel_ignores_late_message() {
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = zh_window();
+    let endpoint = tabtile_ipc::endpoint_for(Path::new(&format!(
+        "function-ipc-test-{}",
+        std::process::id()
+    )));
+    let listener = tabtile_ipc::listen(&endpoint).unwrap();
+    let (send, received) = std::sync::mpsc::channel();
+    let conn = conn::start(
+        &endpoint,
+        move |msg| {
+            let _ = send.send(msg);
+        },
+        || {},
+    )
+    .unwrap();
+    let (mut tx, mut rx) = listener.accept().unwrap();
+    let mut app = App::new(&ui, conn, Lang::Zh);
+    assert!(matches!(
+        rx.recv::<ClientMsg>().unwrap(),
+        Some(ClientMsg::Hello { .. })
+    ));
+    app.on_msg(ServerMsg::Hello {
+        protocol: tabtile_ipc::PROTOCOL,
+    });
+    ui.set_page(10);
+    app.record_function(2);
+    assert!(matches!(
+        rx.recv::<ClientMsg>().unwrap(),
+        Some(ClientMsg::RecordFunction { seq: 1 })
+    ));
+    assert!(app.model.waiting);
+    app.cancel_function();
+    assert!(matches!(
+        rx.recv::<ClientMsg>().unwrap(),
+        Some(ClientMsg::CancelRecord)
+    ));
+    tx.send(&ServerMsg::Recorded {
+        outcome: RecordOutcome::Captured {
+            shortcut: "shift+f16".into(),
+        },
+    })
+    .unwrap();
+    app.on_msg(received.recv_timeout(Duration::from_secs(2)).unwrap());
+    assert!(ui.get_function_output_text().is_empty());
+    assert_eq!(ui.get_function_recording(), 0);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn opening_quit_dialog_cancels_function_capture() {
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = zh_window();
+    ui.set_mac(true);
+    ui.set_ready(true);
+    ui.set_page(10);
+    ui.show().unwrap();
+    let weak = ui.as_weak();
+    ui.on_record_function(move |field| weak.unwrap().set_function_recording(field));
+    ui.set_function_recording(2);
+    nav_item(&ui, "退出 TabTile").invoke_accessible_default_action();
+    assert_eq!(ui.get_function_recording(), 0);
+}
+
+#[test]
+fn function_entry_hidden_on_windows() {
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = zh_window();
+    ui.set_mac(false);
+    ui.set_ready(true);
+    ui.set_page(10);
+    ui.show().unwrap();
+    for label in ["应用功能键", "录入触发键", "录入目标键"] {
+        assert!(
+            i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, label)
+                .next()
+                .is_none()
+        );
+    }
+}
+
 /// 侧栏在“自定义尺寸”之后有“显示器”，点它进入第 5 页并显示该页标题。
 #[test]
 fn nav_includes_displays_page() {
