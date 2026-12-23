@@ -6,6 +6,7 @@ mod cmdtab;
 mod drag;
 mod event_loop;
 mod hidmap;
+mod hidprop;
 mod hotkey;
 mod hover;
 mod hyper;

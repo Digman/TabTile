@@ -2701,24 +2701,6 @@ mod hyper {
         }
     }
 
-    /// 有键盘单独设置了映射而没有写入：标为未生效，原因说明为什么不写，并给出与“映射被改掉”相同的重新写入办法。
-    #[test]
-    fn per_keyboard_reason_explains_and_names_the_fix() {
-        assert_eq!(
-            hyper_status_text(HyperStatus::PerKeyboardMapping, Lang::Zh),
-            ("未生效".to_owned(), false)
-        );
-        let zh = hyper_status_reason(HyperStatus::PerKeyboardMapping, Lang::Zh);
-        assert!(zh.contains("单独设置"), "{zh}");
-        for lang in [Lang::Zh, Lang::En] {
-            let reason = hyper_status_reason(HyperStatus::PerKeyboardMapping, lang);
-            assert!(
-                reason.contains(i18n::PAUSE.text(lang)) && reason.contains(i18n::RESUME.text(lang)),
-                "{reason}"
-            );
-        }
-    }
-
     /// 下拉列出大写锁定与两侧的修饰键，按平台写法显示。
     #[test]
     fn hyper_choice_labels_per_platform() {

@@ -1,4 +1,4 @@
-//! macOS 的 Hyper Key：用 `hidutil` 把选定的键映射成所选的中转键（F17–F20，默认 F20），再用常开的会话级事件拦截
+//! macOS 的 Hyper Key：在系统的键位映射表里把选定的键映射成所选的中转键（F17–F20，默认 F20），再用常开的会话级事件拦截
 //! 把中转键当作 Hyper：命中 TabTile 的 ✦ 快捷键时投递 `Event::Hotkey`，其余按键加上 ⌃⌥⇧⌘ 交给前台应用，松开时把修饰键状态放开。
 //!
 //! 映射是整个系统的设置，TabTile 退出后仍会保留：写入前先把恢复记录写到 `hyper.json`，撤掉后再删；
@@ -8,7 +8,6 @@
 use std::cell::{Cell, RefCell};
 use std::ffi::{c_char, c_void};
 use std::path::PathBuf;
-use std::process::Command;
 use std::ptr::NonNull;
 
 use objc2_core_foundation::{
@@ -20,7 +19,8 @@ use objc2_core_graphics::{
 };
 use tabtile_core::hyper::{HyperInput, HyperOutput, HyperRules, HyperState, yields};
 
-use super::hidmap::{self, Mapping, Record, Tables};
+use super::hidmap::{self, Mapping, Record};
+use super::hidprop::HidSystem;
 use super::{event_loop, keymap, mainq, record, session};
 use crate::{Event, HyperKey, HyperPolicy, HyperRelay, HyperStatus};
 
@@ -127,67 +127,18 @@ fn remove_record() {
     }
 }
 
-/// 读取当前的系统映射表：全部服务与键盘服务各读一次（见 `hidmap::parse`），`ours` 为自己的条目（比较各键盘时
-/// 不计它）。`hidutil` 运行失败时为 `None`。
-fn read_mappings(ours: Mapping) -> Option<Tables> {
-    let get = |matching: Option<&str>| {
-        let mut cmd = Command::new("/usr/bin/hidutil");
-        cmd.arg("property");
-        if let Some(m) = matching {
-            cmd.args(["--matching", m]);
-        }
-        match cmd.args(["--get", "UserKeyMapping"]).output() {
-            Ok(out) if out.status.success() => {
-                Some(String::from_utf8_lossy(&out.stdout).into_owned())
-            }
-            Ok(out) => {
-                log::error!("hyper: 读取键位映射失败：{}", out.status);
-                None
-            }
-            Err(e) => {
-                log::error!("hyper: 运行 hidutil 失败：{e}");
-                None
-            }
-        }
-    };
-    let all = get(None)?;
-    let keyboards = get(Some(r#"{"PrimaryUsagePage":1,"PrimaryUsage":6}"#))?;
-    Some(hidmap::parse(&all, &keyboards, ours))
-}
-
-/// 整表写入系统映射表，返回是否成功。
-fn write_mappings(list: &[Mapping]) -> bool {
-    match Command::new("/usr/bin/hidutil")
-        .args(["property", "--set", &hidmap::set_arg(list)])
-        .output()
-    {
-        Ok(out) if out.status.success() => true,
-        Ok(out) => {
-            log::error!("hyper: 写入键位映射失败：{}", out.status);
-            false
-        }
-        Err(e) => {
-            log::error!("hyper: 运行 hidutil 失败：{e}");
-            false
-        }
-    }
-}
-
-/// 写入自己的映射：先写恢复记录（含被顶掉的别的映射），再整表写入。有键盘单独设置了映射时不写。返回是否成功。
+/// 写入自己的映射：先写恢复记录（含被顶掉的别的映射），再给每张表各加上自己的条目。返回是否成功。
 fn map(key: HyperKey, relay: HyperRelay) -> bool {
-    let existing = match read_mappings(ours(key, relay)) {
-        Some(Tables::Shared { base, .. }) => base,
-        Some(Tables::PerKeyboard) => {
-            log::warn!("hyper: 有键盘单独设置了键位映射，不写入");
-            return false;
-        }
-        None => return false,
+    let Some(hid) = HidSystem::open() else {
+        return false;
     };
-    let (list, record) = hidmap::merged(&existing, ours(key, relay));
+    let ours = ours(key, relay);
+    let tables = hid.tables();
+    let (_, record) = hidmap::merged(&tables.global, ours);
     if !write_record(record) {
         return false;
     }
-    if !write_mappings(&list) {
+    if !hid.write(&tables.changed(|t| hidmap::merged(t, ours).0)) {
         remove_record();
         return false;
     }
@@ -195,21 +146,15 @@ fn map(key: HyperKey, relay: HyperRelay) -> bool {
     true
 }
 
-/// 按记录撤掉映射条目并补回被顶掉的映射；写回成功（或本就不需要改）才删记录，否则留给下次启动的 `recover`。
-/// 有键盘单独设置了映射时同样不写（整表写回会把它复制到所有键盘），记录留着。
-fn restore(r: Record) {
-    let existing = match read_mappings(r.ours) {
-        Some(Tables::Shared { base, .. }) => base,
-        Some(Tables::PerKeyboard) => {
-            log::warn!("hyper: 有键盘单独设置了键位映射，暂不撤销，留待下次启动");
-            return;
-        }
-        None => return,
-    };
-    let list = hidmap::restored(&existing, r);
-    if list == existing || write_mappings(&list) {
+/// 按记录从每张表里撤掉映射条目并补回被顶掉的映射，返回是否成功；写成（或本就不需要改）才删记录，
+/// 否则留给下次启动的 `recover`。
+fn restore(r: Record) -> bool {
+    let done = HidSystem::open()
+        .is_some_and(|hid| hid.write(&hid.tables().changed(|t| hidmap::restored(t, r))));
+    if done {
         remove_record();
     }
+    done
 }
 
 /// 撤掉自己把 `key` 映射成 `relay` 的条目：有记录按记录恢复，没有记录时只删自己的条目。
@@ -221,8 +166,9 @@ fn unmap(key: HyperKey, relay: HyperRelay) {
             displaced: None,
             kept: false,
         });
-    restore(r);
-    log::info!("hyper: 已撤掉 {} 的映射", key.name());
+    if restore(r) {
+        log::info!("hyper: 已撤掉 {} 的映射", key.name());
+    }
 }
 
 /// 启动时（`Event::Started` 之前）处理上次异常退出留下的记录：撤掉旧映射、补回被顶掉的映射。
@@ -375,9 +321,8 @@ pub(crate) fn mark_used() {
     });
 }
 
-/// 运行状态：未开启为 `Off`；拦截没能创建为 `HookUnavailable`；让出中为 `Active`；有键盘单独设置了映射
-/// （没有写入）为 `PerKeyboardMapping`；否则看映射表里自己的条目还在不在（被别的软件改掉为 `MappingLost`，
-/// 不自动抢回）。
+/// 运行状态：未开启为 `Off`；拦截没能创建为 `HookUnavailable`；让出中为 `Active`；否则看各键盘的表里自己的条目
+/// 还在不在（被别的软件改掉为 `MappingLost`，不自动抢回）。
 pub(crate) fn health() -> HyperStatus {
     let Some((key, relay, yielded, tap)) = HYPER.with_borrow(|h| {
         h.as_ref()
@@ -391,10 +336,10 @@ pub(crate) fn health() -> HyperStatus {
     if yielded {
         return HyperStatus::Active;
     }
-    match read_mappings(ours(key, relay)) {
-        Some(Tables::Shared { applied: true, .. }) => HyperStatus::Active,
-        Some(Tables::PerKeyboard) => HyperStatus::PerKeyboardMapping,
-        _ => HyperStatus::MappingLost,
+    if HidSystem::open().is_some_and(|hid| hid.tables().applied(ours(key, relay))) {
+        HyperStatus::Active
+    } else {
+        HyperStatus::MappingLost
     }
 }
 
@@ -439,7 +384,7 @@ fn remove_tap(tap: &CFMachPort, source: &CFRunLoopSource) {
 mod tests {
     use super::*;
 
-    /// 映射没写成（有键盘单独设置了映射、hidutil 失败）时不接管 ✦ 快捷键，调用方照常注册系统热键；
+    /// 映射没写成时不接管 ✦ 快捷键，调用方照常注册系统热键；
     /// 让出中仍算接管（例外应用在前台，本来就不处理）；拦截没建成时不接管。
     #[test]
     fn routes_hotkeys_only_with_mapping_or_while_yielded() {
