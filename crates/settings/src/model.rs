@@ -646,7 +646,6 @@ pub fn hyper_status_reason(status: HyperStatus, lang: Lang) -> &'static str {
         HyperStatus::NoAccessibility => i18n::HYPER_NO_AX.text(lang),
         HyperStatus::Paused => i18n::HYPER_PAUSED.text(lang),
         HyperStatus::MappingLost => i18n::HYPER_MAPPING_LOST.text(lang),
-        HyperStatus::PerKeyboardMapping => i18n::HYPER_PER_KEYBOARD.text(lang),
         HyperStatus::HookUnavailable => i18n::HYPER_HOOK_DOWN.text(lang),
     }
 }

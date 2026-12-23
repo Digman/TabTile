@@ -190,8 +190,6 @@ pub enum HyperStatus {
     Paused,
     /// macOS：键位映射被其他软件改掉，重新选择 Hyper Key 即可恢复。
     MappingLost,
-    /// macOS：有软件给某个键盘单独设置了键位映射，整表写入会把它复制到所有键盘，所以没有写入。
-    PerKeyboardMapping,
     /// 拦截层（macOS 事件拦截 / Windows 键盘钩子）没能运行。
     HookUnavailable,
 }

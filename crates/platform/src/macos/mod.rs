@@ -7,6 +7,7 @@ mod drag;
 mod event_loop;
 mod function_keys;
 mod hidmap;
+mod hidprop;
 mod hotkey;
 mod hover;
 mod hyper;

@@ -209,7 +209,6 @@ labels! {
     HYPER_NO_AX => "缺少辅助功能权限", "Accessibility permission is missing";
     HYPER_PAUSED => "TabTile 已暂停", "TabTile is paused";
     HYPER_MAPPING_LOST => "键位映射被其他软件改掉。在菜单里先选“暂停全部快捷键”，再选“恢复全部快捷键”，或重新打开 TabTile，即可重新写入", "Another app changed the key mapping. Choose Pause All Shortcuts and then Resume All Shortcuts from the menu, or reopen TabTile, to write it again.";
-    HYPER_PER_KEYBOARD => "其他软件给某个键盘单独设置了键位映射。为免把它复制到所有键盘，TabTile 没有写入映射。退出那个软件或关掉它的映射后，在菜单里先选“暂停全部快捷键”，再选“恢复全部快捷键”，或重新打开 TabTile，即可写入", "Another app set a key mapping for one keyboard only. To avoid copying it to every keyboard, TabTile didn't write its mapping. After quitting that app or turning off its mapping, choose Pause All Shortcuts and then Resume All Shortcuts from the menu, or reopen TabTile, to write it.";
     HYPER_HOOK_DOWN => "键盘钩子未运行", "The keyboard hook isn't running";
     HYPER_TAP => "单独按下", "Pressed alone";
     HYPER_TAP_CAPS => "保留大写锁定功能", "Keep Caps Lock";

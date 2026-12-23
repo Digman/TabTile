@@ -108,7 +108,6 @@ Known limitations:
 
 - On macOS, Hyper Key doesn't work while a password field or another secure text field has focus.
 - If two apps use the same key as their Hyper Key, only one of them works.
-- On macOS, if another app has set a key mapping for one keyboard only, TabTile doesn't write its mapping and Hyper Key doesn't work, because writing the table would copy that mapping to every keyboard. The status row in Settings explains this, and ✦ shortcuts can still be pressed by holding ⌃⌥⇧⌘.
 - On Windows, Hyper Key doesn't work while a window running as administrator is in front; the key works as usual there.
 - If TabTile quits unexpectedly on macOS, the key stays remapped until TabTile starts again.
 - On Windows, the system reserves some four-modifier combinations. ✦ combinations that TabTile doesn't use, such as ✦W and ✦X, may open apps through these system shortcuts.
