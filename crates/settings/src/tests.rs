@@ -158,6 +158,8 @@ fn language_switch_updates_rust_texts() {
         update: Default::default(),
         displays: Vec::new(),
         hyper: Default::default(),
+        #[cfg(target_os = "macos")]
+        function_key_notice: None,
     };
     app.on_msg(ServerMsg::State {
         ack: None,
@@ -165,6 +167,34 @@ fn language_switch_updates_rust_texts() {
     });
     assert_eq!(ui.get_binding_rows().row_data(0).unwrap().label, "左半");
     assert_eq!(ui.get_status(), "修改即时生效");
+    #[cfg(target_os = "macos")]
+    {
+        use i_slint_backend_testing::ElementHandle;
+        ui.set_page(10);
+        ui.show().unwrap();
+        let message = "F4 与已有映射冲突";
+        state.function_key_notice = Some(message.into());
+        app.on_msg(ServerMsg::State {
+            ack: None,
+            state: Box::new(state.clone()),
+        });
+        assert!(
+            ElementHandle::find_by_accessible_label(&ui, message)
+                .next()
+                .is_some()
+        );
+        state.function_key_notice = None;
+        app.on_msg(ServerMsg::State {
+            ack: None,
+            state: Box::new(state.clone()),
+        });
+        assert!(
+            ElementHandle::find_by_accessible_label(&ui, message)
+                .next()
+                .is_none()
+        );
+        ui.set_page(0);
+    }
     app.model.on_error("原有错误".into());
     state.lang = Lang::En;
     app.on_msg(ServerMsg::State {
@@ -285,6 +315,8 @@ fn server_state_fills_tabs_and_sidebar() {
         update: Default::default(),
         displays: Vec::new(),
         hyper: Default::default(),
+        #[cfg(target_os = "macos")]
+        function_key_notice: None,
     };
     app.on_msg(ServerMsg::State {
         ack: None,
@@ -577,6 +609,8 @@ fn display_rows_keep_focus_across_poll() {
         update: Default::default(),
         displays: vec![display(0), display(1000), display(2000)],
         hyper: Default::default(),
+        #[cfg(target_os = "macos")]
+        function_key_notice: None,
     };
     app.on_msg(ServerMsg::State {
         ack: None,
@@ -648,6 +682,8 @@ fn sidebar_display_count_is_recorded_shortcuts() {
             config_notice: None,
             update: Default::default(),
             hyper: Default::default(),
+            #[cfg(target_os = "macos")]
+            function_key_notice: None,
             displays: vec![tabtile_ipc::DisplayInfo {
                 frame: tabtile_core::geometry::Rect {
                     x: 0,
@@ -711,6 +747,8 @@ fn display_page_toggles_numbers() {
         update: Default::default(),
         displays: Vec::new(),
         hyper: Default::default(),
+        #[cfg(target_os = "macos")]
+        function_key_notice: None,
     };
     app.borrow_mut().on_msg(ServerMsg::State {
         ack: None,
@@ -1615,6 +1653,11 @@ fn function_capture_ipc_cancel_ignores_late_message() {
         protocol: tabtile_ipc::PROTOCOL,
     });
     ui.set_page(10);
+    app.page_changed();
+    assert!(matches!(
+        rx.recv::<ClientMsg>().unwrap(),
+        Some(ClientMsg::GetState)
+    ));
     app.record_function(2);
     assert!(matches!(
         rx.recv::<ClientMsg>().unwrap(),
@@ -1792,12 +1835,41 @@ fn shortcut_field_delete_clears_when_focused() {
 #[test]
 fn shortcut_field_keyboard_activation_and_recording_guard() {
     use i_slint_backend_testing::ElementHandle;
-    use slint::platform::Key;
+    use slint::platform::{Key, WindowEvent};
     i_slint_backend_testing::init_no_event_loop();
     let ui = zh_window();
     let (rows, recorded, cleared) = bindings_fixture(&ui);
     assert!(tab_to(&ui, "左半 ⌃⌥←"));
-    press_key(&ui, Key::Return);
+    for key in [Key::Return, Key::Space, Key::Delete, Key::Backspace] {
+        ui.window()
+            .dispatch_event(WindowEvent::KeyPressRepeated { text: key.into() });
+    }
+    assert!(recorded.borrow().is_empty(), "按键自动重复不应启动录制");
+    assert!(cleared.borrow().is_empty());
+    ui.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Space.into(),
+    });
+    press_key(&ui, Key::Tab);
+    assert_ne!(focused_label(&ui).as_deref(), Some("左半 ⌃⌥←"));
+    press_key(&ui, Key::Backtab);
+    assert_eq!(focused_label(&ui).as_deref(), Some("左半 ⌃⌥←"));
+    ui.window().dispatch_event(WindowEvent::KeyReleased {
+        text: Key::Space.into(),
+    });
+    assert!(recorded.borrow().is_empty(), "焦点离开时应取消启动");
+    ui.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Return.into(),
+    });
+    ui.window().dispatch_event(WindowEvent::KeyPressRepeated {
+        text: Key::Return.into(),
+    });
+    ui.window().dispatch_event(WindowEvent::KeyReleased {
+        text: Key::Space.into(),
+    });
+    assert!(recorded.borrow().is_empty(), "松开启动键前不得启用系统录制");
+    ui.window().dispatch_event(WindowEvent::KeyReleased {
+        text: Key::Return.into(),
+    });
     assert_eq!(*recorded.borrow(), [0]);
     let mut first = rows.row_data(0).unwrap();
     first.recording = true;
@@ -1969,6 +2041,8 @@ fn taken_shortcut_can_be_swapped_or_used_here() {
             update: Default::default(),
             displays: Vec::new(),
             hyper: Default::default(),
+            #[cfg(target_os = "macos")]
+            function_key_notice: None,
         }),
     };
     app.on_msg(state(None, &cfg));
@@ -2228,6 +2302,8 @@ fn switcher_scope_keyboard_keeps_focus() {
         update: Default::default(),
         displays: vec![],
         hyper: Default::default(),
+        #[cfg(target_os = "macos")]
+        function_key_notice: None,
     };
     with_app(|a| {
         a.on_msg(ServerMsg::State {
@@ -3064,6 +3140,8 @@ fn server_state_fills_update_row() {
         },
         displays: Vec::new(),
         hyper: Default::default(),
+        #[cfg(target_os = "macos")]
+        function_key_notice: None,
     };
     app.on_msg(ServerMsg::State {
         ack: None,
@@ -3124,6 +3202,8 @@ fn server_state_fills_hover_settings() {
             update: Default::default(),
             displays: Vec::new(),
             hyper: Default::default(),
+            #[cfg(target_os = "macos")]
+            function_key_notice: None,
         }),
     });
     assert!(ui.get_hover_enabled());
@@ -3179,6 +3259,8 @@ fn server_state_fills_custom_index() {
             update: Default::default(),
             displays: Vec::new(),
             hyper: Default::default(),
+            #[cfg(target_os = "macos")]
+            function_key_notice: None,
         }),
     });
     let titles: Vec<String> = ui
@@ -3259,6 +3341,8 @@ fn refresh_keeps_measured_custom_offsets() {
             update: Default::default(),
             displays: Vec::new(),
             hyper: Default::default(),
+            #[cfg(target_os = "macos")]
+            function_key_notice: None,
         }),
     };
     app.on_msg(state());
@@ -3547,6 +3631,8 @@ mod hyper {
                 update: Default::default(),
                 displays: Vec::new(),
                 hyper: HyperStatus::Active,
+                #[cfg(target_os = "macos")]
+                function_key_notice: None,
             }),
         });
         assert_eq!(ui.get_hyper_index(), 0);

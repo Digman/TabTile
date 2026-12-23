@@ -25,26 +25,19 @@ pub enum Output {
 }
 
 impl Output {
-    fn parse(s: &str) -> Option<Self> {
+    /// 解析录入或手填的目标键。空字符串表示沿用输入，由规则处理。
+    pub fn parse(s: &str) -> Option<Self> {
+        let s = s.trim();
         if let Ok(sc) = s.parse() {
             return Some(Self::Shortcut(sc));
         }
-        let (prefix, last) = s.rsplit_once('+').map_or(("", s), |(p, k)| (p, k));
-        let n = last
-            .trim()
-            .to_ascii_lowercase()
-            .strip_prefix('f')?
-            .parse::<u8>()
-            .ok()?;
-        if !(13..=20).contains(&n) || (prefix.is_empty() && s.contains('+')) {
-            return None;
-        }
-        let mods = if prefix.is_empty() {
-            Mods::default()
-        } else {
-            crate::drag::parse_mods(prefix).ok()?
+        let (mods, last) = match s.rsplit_once('+') {
+            None => (Mods::default(), s),
+            Some(("", _)) => return None,
+            Some((prefix, key)) => (crate::drag::parse_mods(prefix).ok()?, key),
         };
-        Some(Self::Extended(mods, n))
+        let n = last.trim().strip_prefix(['f', 'F'])?.parse().ok()?;
+        (13..=20).contains(&n).then_some(Self::Extended(mods, n))
     }
 }
 
@@ -84,7 +77,7 @@ impl Rule {
         let to = if to.trim().is_empty() {
             Output::Shortcut(from)
         } else {
-            Output::parse(to.trim())?
+            Output::parse(to)?
         };
         Some(Self {
             app: app.into(),
@@ -144,6 +137,7 @@ mod tests {
 
     #[test]
     fn output_roundtrips_and_invalid_input_is_rejected() {
+        assert_eq!(Output::parse("  Shift+F17 "), Output::parse("shift+f17"));
         for dst in [
             "f16",
             "shift+f16",

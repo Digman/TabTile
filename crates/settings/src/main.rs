@@ -453,11 +453,21 @@ impl App {
             self.cancel_function();
         } else if let Some(ui) = self.ui.upgrade() {
             self.refresh_function_rows(&ui);
+            self.request_function_state();
         }
         if self.model.recording.is_some() && page != self.record_page {
             self.conn.send(&ClientMsg::CancelRecord);
         }
         self.sync_page();
+    }
+
+    /// 目标应用激活后才知道映射结果。打开此页或切回窗口时刷新，避免常驻轮询。
+    #[cfg(target_os = "macos")]
+    fn request_function_state(&self) {
+        if self.hello == Some(Hello::Ok) && self.ui.upgrade().is_some_and(|ui| ui.get_page() == 10)
+        {
+            self.conn.send(&ClientMsg::GetState);
+        }
     }
 
     /// 按当前页同步各屏编号角标：停在显示器页（第 5 页）且版本握手已完成时请常驻程序显示编号，并立即取一次状态
@@ -798,6 +808,14 @@ impl App {
         self.refresh_switcher(ui, mac);
         if mac {
             ui.set_function_count(m.cfg.function_keys.len() as i32);
+            #[cfg(target_os = "macos")]
+            ui.set_function_notice(
+                state
+                    .function_key_notice
+                    .as_deref()
+                    .unwrap_or_default()
+                    .into(),
+            );
             if ui.get_page() == 10 {
                 self.refresh_function_rows(ui);
             }
@@ -1381,9 +1399,8 @@ fn new_window() -> Result<AppWindow, slint::PlatformError> {
         if value.trim().is_empty() {
             return ShortcutRow::default();
         }
-        // 草稿可以先于应用和触发键录入。只取规则解析出的目标键，沿用保存时的按键语法。
-        match Rule::new("preview", "F1", &value) {
-            Some(rule) => function_shortcut(rule.to),
+        match Output::parse(&value) {
+            Some(output) => function_shortcut(output),
             // 非空但没有合法键帽的草稿仍可清除，界面提示无效并禁止保存。
             None => ShortcutRow {
                 bound: true,
@@ -1961,7 +1978,7 @@ fn main() -> Result<(), slint::PlatformError> {
         timer
     };
     // 窗口事件钩子只能注册一个（后注册的会替换先注册的），以下两件事都在这里处理：
-    // 1. 录制中窗口失焦：取消录制（常驻进程也会因前台变化自行结束，两者重复无害）。
+    // 1. 窗口失焦时取消录制，重新获得焦点时刷新应用功能键提示。
     // 2. 关闭窗口的惯用快捷键：macOS ⌘W，Windows Ctrl+W（Alt+F4 由系统提供）。放在窗口事件层而不放在界面的
     //    FocusScope 里：弹层关闭后界面可能没有焦点元素，按键就无处投递。
     {
@@ -1976,6 +1993,12 @@ fn main() -> Result<(), slint::PlatformError> {
         let mut mods = ModifiersState::empty();
         ui.window().on_winit_window_event(move |_, event| {
             match event {
+                #[cfg(target_os = "macos")]
+                WindowEvent::Focused(true) => {
+                    slint::Timer::single_shot(Duration::ZERO, || {
+                        with_app(|a| a.request_function_state())
+                    });
+                }
                 WindowEvent::Focused(false) => with_app(|a| {
                     #[cfg(target_os = "macos")]
                     a.cancel_function();

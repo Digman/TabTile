@@ -179,6 +179,10 @@ unsafe extern "C-unwind" fn on_tap(
     if hyper::is_relay(code) {
         return pass;
     }
+    // 长按空格或回车启动录制后，下一次自动重复不能成为录制结果。
+    if CGEvent::integer_value_field(Some(e), CGEventField::KeyboardEventAutorepeat) != 0 {
+        return std::ptr::null_mut();
+    }
     let hyper = hyper::held();
     if hyper {
         hyper::mark_used();

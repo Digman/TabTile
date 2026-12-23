@@ -221,6 +221,11 @@ pub struct State {
     /// Hyper Key 的状态。带默认值：旧版常驻进程不发这一项时按关闭处理。
     #[serde(default)]
     pub hyper: tabtile_core::hyper::HyperStatus,
+    /// macOS 最近一次应用功能键的提示，按 lang 本地化。缺省表示没有需要显示的提示。
+    /// 仅描述运行时映射，不能据此判断配置是否保存成功。
+    #[cfg(target_os = "macos")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub function_key_notice: Option<String>,
 }
 
 /// 设置程序画显示器示意图所需的一块显示器：全局坐标中的外框，以及是否为主屏（外框左上角为原点的那块）。
@@ -323,7 +328,26 @@ mod tests {
             update: Default::default(),
             displays: Vec::new(),
             hyper: Default::default(),
+            #[cfg(target_os = "macos")]
+            function_key_notice: None,
         }
+    }
+
+    #[test]
+    fn function_key_notice_is_optional() {
+        let original = state(LoginState::Off);
+        let mut json = serde_json::to_value(&original).unwrap();
+        assert!(json.get("function_key_notice").is_none());
+        assert_eq!(
+            serde_json::from_value::<State>(json.clone()).unwrap(),
+            original
+        );
+        json["function_key_notice"] = "F4".into();
+        let parsed = serde_json::from_value::<State>(json.clone()).unwrap();
+        #[cfg(target_os = "macos")]
+        assert_eq!(serde_json::to_value(parsed).unwrap(), json);
+        #[cfg(windows)]
+        assert_eq!(parsed, original);
     }
 
     #[test]

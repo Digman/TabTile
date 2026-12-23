@@ -1389,6 +1389,8 @@ mod tests {
             update: Default::default(),
             displays: Vec::new(),
             hyper: Default::default(),
+            #[cfg(target_os = "macos")]
+            function_key_notice: None,
         }
     }
 

@@ -168,13 +168,27 @@ export component ShortcutField inherits VerticalLayout {
             }
             focus := FocusScope {
                 enabled: root.enabled || root.recording;
+                // 松开启动键后再装系统钩子，避免长按时把自动重复录成快捷键。
+                property <string> activation-key;
+                property <bool> can-start: self.has-focus && root.can-activate;
+                changed can-start => {
+                    if (!self.can-start) { self.activation-key = ""; }
+                }
                 key-pressed(event) => {
                     if (root.can-activate && (event.text == " " || event.text == Key.Return)) {
-                        root.record();
+                        if (!event.repeat) { self.activation-key = event.text; }
                         return accept;
                     }
                     if ((event.text == Key.Delete || event.text == Key.Backspace) && root.can-clear) {
-                        root.clear();
+                        if (!event.repeat) { root.clear(); }
+                        return accept;
+                    }
+                    reject
+                }
+                key-released(event) => {
+                    if (self.activation-key != "" && event.text == self.activation-key) {
+                        self.activation-key = "";
+                        if (self.can-start) { root.record(); }
                         return accept;
                     }
                     reject

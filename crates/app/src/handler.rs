@@ -52,11 +52,7 @@ enum RecordTarget {
 
 impl RecordTarget {
     fn is_function(self) -> bool {
-        match self {
-            Self::Binding(_) => false,
-            #[cfg(target_os = "macos")]
-            Self::FunctionDraft => true,
-        }
+        !matches!(self, Self::Binding(_))
     }
 }
 
@@ -1045,6 +1041,8 @@ impl AppHandler {
                         .unreadable_before(reason.get(self.state.lang)),
                 }),
             update: self.updater.status(),
+            #[cfg(target_os = "macos")]
+            function_key_notice: sops.function_key_notice(self.state.lang),
             hyper: if self.cfg.hyper.key.is_none() {
                 tabtile_platform::HyperStatus::Off
             } else if !self.state.trusted {
@@ -1129,7 +1127,7 @@ impl AppHandler {
         }
     }
 
-    /// 快捷键当前未启用时不能录制（不注册就判断不了是否被占用），返回原因。
+    /// 全局绑定需要实际注册才能判断冲突。功能键只回填草稿，不受布局忽略名单影响。
     fn record_refusal(&self, target: RecordTarget) -> Option<&'static str> {
         if target.is_function() && self.cfg.hyper.key.is_some() {
             return Some(
@@ -1142,7 +1140,7 @@ impl AppHandler {
         }
         if self.state.paused {
             Some(i18n::RESUME_TO_RECORD.text(self.state.lang))
-        } else if !self.state.active(&self.cfg) {
+        } else if !self.state.trusted || (!target.is_function() && !self.state.active(&self.cfg)) {
             Some(i18n::DISABLED_TO_RECORD.text(self.state.lang))
         } else {
             None
@@ -3550,6 +3548,35 @@ mod ipc_tests {
         );
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn function_key_notice_follows_language_and_clears_on_poll() {
+        let mut r = Rig::new("function-notice", bare());
+        r.hello(1, Role::Settings);
+        r.sent();
+        r.sops.function_key_notice = Some(i18n::Label {
+            zh: "跳过 F4",
+            en: "Skipped F4",
+        });
+        for (lang, expected) in [(Lang::Zh, "跳过 F4"), (Lang::En, "Skipped F4")] {
+            r.h.state.lang = lang;
+            r.send(1, ClientMsg::GetState);
+            let (ack, state) = last_state(&r.sent()).unwrap();
+            assert_eq!(ack, None);
+            assert_eq!(state.function_key_notice.as_deref(), Some(expected));
+            assert!(state.config_notice.is_none());
+        }
+        r.sops.function_key_notice = None;
+        r.send(1, ClientMsg::GetState);
+        assert!(
+            last_state(&r.sent())
+                .unwrap()
+                .1
+                .function_key_notice
+                .is_none()
+        );
+    }
+
     /// 设置页的 Hyper 状态：关闭、缺授权、暂停由常驻进程判断，其余取平台上报的状态。
     #[test]
     fn state_reports_hyper_status() {
@@ -3674,6 +3701,31 @@ mod ipc_tests {
         r.h.on_recorded(token, Some(output), false, &r.ops, &r.sops, &mut r.host);
         assert_eq!(outcomes(&r.sent()), [RecordOutcome::Cancelled]);
         assert!(!r.path().exists());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn function_draft_is_independent_of_layout_exclusions() {
+        let mut r = recording_rig("function-draft-ignore");
+        r.h.cfg.ignored_apps.push(APP_ID.to_owned());
+        r.h.state.foreground_app = APP_ID.to_owned();
+        assert!(!r.h.state.active(&r.h.cfg));
+        r.send(1, ClientMsg::RecordFunction { seq: 1 });
+        let token = r.h.recording.as_ref().unwrap().token;
+        recorded(&mut r, token, Some("f7"));
+        assert_eq!(
+            outcomes(&r.sent()),
+            [RecordOutcome::Captured {
+                shortcut: "f7".into()
+            }]
+        );
+        assert!(r.host.registered.is_empty());
+        r.h.state.trusted = false;
+        r.send(1, ClientMsg::RecordFunction { seq: 2 });
+        assert!(matches!(
+            &outcomes(&r.sent())[..],
+            [RecordOutcome::Rejected { .. }]
+        ));
     }
 
     #[cfg(target_os = "macos")]

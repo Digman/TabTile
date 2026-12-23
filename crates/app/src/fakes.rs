@@ -335,6 +335,8 @@ pub struct FakeSettingsOps {
     pub running: Cell<bool>,
     /// 平台上报的 Hyper Key 状态。
     pub hyper_health: Cell<tabtile_platform::HyperStatus>,
+    #[cfg(target_os = "macos")]
+    pub function_key_notice: Option<tabtile_core::i18n::Label>,
 }
 
 impl crate::settings_ops::SettingsOps for FakeSettingsOps {
@@ -345,6 +347,12 @@ impl crate::settings_ops::SettingsOps for FakeSettingsOps {
 
     fn hyper_health(&self) -> tabtile_platform::HyperStatus {
         self.hyper_health.get()
+    }
+
+    #[cfg(target_os = "macos")]
+    fn function_key_notice(&self, lang: tabtile_core::i18n::Lang) -> Option<String> {
+        self.function_key_notice
+            .map(|notice| notice.text(lang).into())
     }
 
     fn login_item(&self) -> Result<tabtile_platform::LoginItem, PlatformError> {

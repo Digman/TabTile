@@ -95,8 +95,11 @@ For a diff viewer that uses F7 and ⇧F7 to navigate differences and F16 to open
 Other modifier combinations of a selected key send that standard F key with the original modifiers. The app must support the output shortcut. The optional `function_keys` configuration array uses full bundle identifiers, for example `[{"app":"com.example.viewer","from":"f7","to":"f7"}]`. Windows preserves these rules without applying them.
 
 - Accessibility access is required. Enabling TabTile Hyper Key pauses this feature because Hyper Key writes a global mapping table. Avoid assigning the same keys in other remappers.
-- TabTile temporarily adds mappings using each keyboard’s macOS top-row table. For hardware that handles media keys in firmware without exposing that table, only standard F keys received by macOS can be handled. Conflicting mappings are left alone.
+- TabTile adds temporary mappings only on physical keyboards with a recognized connection type and a macOS top-row table. Other keyboards can still send standard F keys to macOS.
+- If a rule does not work, return to **App Function Keys** to see the latest mapping notice. TabTile lists the F keys it skipped because of conflicts and leaves existing mappings in place. Switch back to the target app after resolving a conflict to try again.
 - Pausing, locking the screen or quitting normally removes the temporary mappings. After a crash or forced quit, reopen TabTile to restore mappings from `function-keys.recovery` for the current boot session. If recovery fails, quit other remappers and restart macOS.
+- If a keyboard has multiple copies of a temporary mapping, TabTile cannot tell which copy it owns. It pauses recovery for that keyboard and keeps the record to avoid removing another app’s mapping.
+- If the recovery file is damaged, TabTile checks each keyboard for leftover mappings. Hyper Key can start when the check confirms none remain. Otherwise TabTile keeps the record and defers Hyper Key activation.
 
 ## Hyper Key
 

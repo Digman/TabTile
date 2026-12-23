@@ -207,6 +207,7 @@ export component AppWindow inherits Window {
     in-out property <int> switcher-position;
     in-out property <string> switcher-delay-text;
     in property <int> function-count;
+    in property <string> function-notice;
     in property <[FunctionRow]> function-rows;
     in-out property <string> function-app;
     in-out property <string> function-name;
@@ -601,6 +602,7 @@ export component AppWindow inherits Window {
                         if root.ready && root.mac && root.page == 10: FunctionKeysPage {
                             enabled: root.editable;
                             rows: root.function-rows;
+                            notice: root.function-notice;
                             hyper-enabled: root.hyper.show-status;
                             app <=> root.function-app;
                             name <=> root.function-name;

@@ -1,5 +1,5 @@
 import { Button, CheckBox, LineEdit, Palette } from "std-widgets.slint";
-import { Divider, Group, PageHead, SectionTitle, SettingRow, TextButton } from "widgets.slint";
+import { Divider, Group, PageHead, SectionTitle, SettingRow, TextButton, Theme } from "widgets.slint";
 import { PopupButton } from "popup_button.slint";
 import { ShortcutField, ShortcutRow, KeyCaps } from "shortcut_field.slint";
 
@@ -29,6 +29,7 @@ component Modifiers inherits HorizontalLayout {
 export component FunctionKeysPage inherits VerticalLayout {
     in property <bool> enabled;
     in property <bool> hyper-enabled;
+    in property <string> notice;
     property <bool> can-record: root.enabled && !root.hyper-enabled;
     in property <[FunctionRow]> rows;
     in-out property <string> app;
@@ -83,6 +84,12 @@ export component FunctionKeysPage inherits VerticalLayout {
     PageHead {
         title: @tr("应用功能键");
         subtitle: @tr("在指定应用中直接使用 F1–F12，无需按 Fn。切换应用后恢复原功能。");
+    }
+    if root.notice != "": Text {
+        text: root.notice;
+        accessible-role: text;
+        accessible-label: root.notice;
+        wrap: word-wrap; font-size: 13px; color: Theme.danger;
     }
     SectionTitle { text: @tr("添加或更新规则"); }
     Group {
