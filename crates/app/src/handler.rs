@@ -917,7 +917,8 @@ impl AppHandler {
         host: &mut (impl HotkeyHost + SwitcherHost + SwitcherUi + MenuHost + RecordHost),
     ) {
         if self.recording.as_ref().is_some_and(|r| r.conn == conn) {
-            self.end_record("disconnect", sops, host);
+            self.end_record(sops, host);
+            log::info!("ipc: record cancelled reason=disconnect");
         }
         self.closed.remove(&conn);
         if self.peers.remove(&conn).is_some() {
@@ -1173,14 +1174,14 @@ impl AppHandler {
         host.set_switcher_hotkeys(&[]);
         self.record_token = self.record_token.wrapping_add(1);
         let token = self.record_token;
-        let started = match target {
-            RecordTarget::Binding(_) => host.begin_recording(token),
+        let (started, log_target): (_, &dyn std::fmt::Debug) = match &target {
+            RecordTarget::Binding(binding) => (host.begin_recording(token), binding),
             #[cfg(target_os = "macos")]
-            RecordTarget::FunctionDraft => host.begin_function_recording(token),
+            RecordTarget::FunctionDraft => (host.begin_function_recording(token), &target),
         };
         match started {
             Ok(()) => {
-                log::info!("ipc: record start target={target:?} token={token}");
+                log::info!("ipc: record start target={log_target:?} token={token}");
                 self.recording = Some(Recording {
                     conn,
                     token,
@@ -1220,14 +1221,12 @@ impl AppHandler {
     /// 结束进行中的录制并按当前权限恢复快捷键，返回被结束的录制。
     fn end_record(
         &mut self,
-        reason: &str,
         sops: &impl SettingsOps,
         host: &mut (impl HotkeyHost + SwitcherHost + SwitcherUi + MenuHost + RecordHost),
     ) -> Option<Recording> {
         let r = self.recording.take()?;
         host.end_recording();
         self.restore_after_record(r.target, sops, host);
-        log::info!("ipc: record ended reason={reason}");
         Some(r)
     }
 
@@ -1238,7 +1237,8 @@ impl AppHandler {
         sops: &impl SettingsOps,
         host: &mut (impl HotkeyHost + SwitcherHost + SwitcherUi + MenuHost + RecordHost),
     ) {
-        if let Some(r) = self.end_record("request", sops, host) {
+        if let Some(r) = self.end_record(sops, host) {
+            log::info!("ipc: record cancelled reason=request");
             self.reply_record(r.conn, r.seq, (RecordOutcome::Cancelled, None), ops, sops);
         }
     }
@@ -1257,7 +1257,7 @@ impl AppHandler {
         if self.recording.as_ref().is_none_or(|r| r.token != token) {
             return;
         }
-        let Some(r) = self.end_record("result", sops, host) else {
+        let Some(r) = self.end_record(sops, host) else {
             return;
         };
         let result = match (r.target, shortcut) {
@@ -2358,7 +2358,7 @@ mod ipc_tests {
 
     use super::*;
     use crate::bridge::{Bridge, Inbound};
-    use crate::fakes::{FakeHost, FakeSettingsOps, FakeSwitcherOps};
+    use crate::fakes::{FakeHost, FakeSettingsOps, FakeSwitcherOps, capture_logs, logged};
     use crate::menu::MENU_SETTINGS;
 
     /// 每个用例自己的临时目录。
@@ -3755,9 +3755,19 @@ mod ipc_tests {
             assert_eq!(r.host.registered, keys);
             assert_eq!(to_value(&r.h.cfg), before);
         }
+        capture_logs();
         r.send(1, ClientMsg::RecordFunction { seq: 5 });
+        let token = r.h.recording.as_ref().unwrap().token;
+        assert!(logged().contains(&format!(
+            "ipc: record start target=FunctionDraft token={token}"
+        )));
         r.send(1, ClientMsg::CancelRecord);
-        assert_eq!(outcomes(&r.sent()), vec![RecordOutcome::Cancelled]);
+        let sent = r.sent();
+        assert_eq!(outcomes(&sent), [RecordOutcome::Cancelled]);
+        assert_eq!(last_state(&sent).unwrap().0, Some(5));
+        assert!(matches!(sent[0].1, ServerMsg::Recorded { .. }));
+        r.send(1, ClientMsg::CancelRecord);
+        assert!(r.sent().is_empty());
         assert_eq!(r.host.registered, keys);
         assert_eq!(to_value(&r.h.cfg), before);
         let mut hyper = hyper_rig("function-hyper");
@@ -3792,9 +3802,15 @@ mod ipc_tests {
     #[test]
     fn record_saves_new_binding() {
         let mut r = recording_rig("rec-save");
+        capture_logs();
         record(&mut r, 2, BindingTarget::Action(Action::MoveDown));
         let token = r.host.recordings[0];
         recorded(&mut r, token, Some("ctrl+alt+shift+down"));
+        let logs = logged();
+        assert!(logs.contains(&format!(
+            "ipc: record start target=Action(MoveDown) token={token}"
+        )));
+        assert!(!logs.iter().any(|l| l.starts_with("ipc: record cancelled")));
         let sent = r.sent();
         assert_eq!(
             outcomes(&sent),
@@ -4032,7 +4048,9 @@ mod ipc_tests {
         let before = r.host.registered.clone();
         record(&mut r, 1, BindingTarget::Action(Action::MoveDown));
         r.sent();
+        capture_logs();
         r.h.on_disconnect(1, &r.sops, &mut r.host);
+        assert!(logged().contains(&"ipc: record cancelled reason=disconnect".into()));
         assert!(r.host.record_ends >= 1);
         assert_eq!(r.host.registered, before);
         assert!(r.h.recording.is_none());
@@ -4090,6 +4108,7 @@ mod ipc_tests {
         record(&mut r, 1, BindingTarget::Action(Action::MoveDown));
         let token = r.host.recordings[0];
         r.sent();
+        capture_logs();
         r.send(
             1,
             ClientMsg::Apply {
@@ -4097,6 +4116,7 @@ mod ipc_tests {
                 config: to_value(&with_move_up("ctrl+alt+shift+k")),
             },
         );
+        assert!(logged().contains(&"ipc: record cancelled reason=request".into()));
         assert!(r.h.recording.is_none());
         let sent = r.sent();
         assert_eq!(outcomes(&sent), vec![tabtile_ipc::RecordOutcome::Cancelled]);

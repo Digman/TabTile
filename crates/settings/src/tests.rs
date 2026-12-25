@@ -1154,6 +1154,7 @@ fn function_window() -> AppWindow {
     ui
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn mac_function_recorders_keep_their_bounds() {
     use i_slint_backend_testing::ElementHandle;

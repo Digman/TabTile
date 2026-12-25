@@ -88,14 +88,16 @@ pub fn function_key_notice(lang: Lang) -> Option<String> {
 }
 
 fn no_residual_mappings() -> bool {
-    HidClient::new()
-        .and_then(|c| c.keyboards())
-        .is_some_and(|devices| {
-            !devices.is_empty()
-                && devices
-                    .iter()
-                    .all(|k| mapping::clear_of_top_row(k.read().as_deref(), || k.function_map()))
-        })
+    // 读取服务属性时仍需要创建这些服务的 HID 连接。
+    let Some(client) = HidClient::new() else {
+        return false;
+    };
+    client.keyboards().is_some_and(|devices| {
+        !devices.is_empty()
+            && devices
+                .iter()
+                .all(|k| mapping::clear_of_top_row(k.read().as_deref(), || k.function_map()))
+    })
 }
 
 fn path() -> PathBuf {
@@ -667,6 +669,28 @@ unsafe extern "C-unwind" fn on_tap(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires a keyboard with no active top-row remapping"]
+    fn damaged_recovery_queries_live_keyboards() -> std::io::Result<()> {
+        use std::fs;
+
+        let dir = std::env::temp_dir().join(format!("tabtile-fn-hid-{}", std::process::id()));
+        let file = dir.join("function-keys.recovery");
+        for bytes in [b"".as_slice(), b"broken\n"] {
+            fs::create_dir(&dir)?;
+            let result =
+                fs::write(&file, bytes).and_then(|()| mapping::load(&file, no_residual_mappings));
+            let cleared = !file.try_exists()?;
+            if !cleared {
+                fs::remove_file(&file)?;
+            }
+            fs::remove_dir(&dir)?;
+            assert!(result?.is_empty());
+            assert!(cleared);
+        }
+        Ok(())
+    }
 
     #[test]
     fn conflict_notice_merges_keyboards_and_clears_on_success() {
